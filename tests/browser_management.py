@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from browser_auth_support import install_auth_fixture
 from browser_voyages import report_fixture
 from backend.control_store import plan_period, saved_plan_period, throughput_progress_item
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import expect, sync_playwright
 
 PLAN_PERIOD_QUERY_KEYS = {"period_type", "week", "month", "quarter", "year", "start_date", "end_date", "voyage_id"}
@@ -82,7 +83,7 @@ def main():
             filters = state['filters']
             eligible = filters['production_scope'] == 'nghe_tinh'
             response = {'report_id': state['report_id'], 'period': dict(filters), 'production_scope': filters['production_scope'],
-                        'berth_rule_version': 'initial-berth-v1', 'eligible': eligible, 'items': [], 'available_periods': [],
+                        'berth_rule_version': BERTH_RULE_VERSION, 'eligible': eligible, 'items': [], 'available_periods': [],
                         'reason': 'Chưa có kế hoạch được duyệt khớp kỳ và phạm vi báo cáo.'}
             report = report_fixture(filters)
             for plan in state['plans']:
@@ -181,7 +182,7 @@ def main():
             route.fulfill(json={"items": state["closed"], "total": len(state["closed"]), "page": 1, "page_size": 25})
         elif path == "/closed-reports" and method == "POST":
             assert set(body) == {"report_id", "title", "note"} and body["report_id"] == state["report_id"]
-            item = {"id": 1, **state["filters"], "berth_rule_version": "initial-berth-v1", "version": 1, "title": body["title"], "note": body["note"],
+            item = {"id": 1, **state["filters"], "berth_rule_version": BERTH_RULE_VERSION, "version": 1, "title": body["title"], "note": body["note"],
                     "source_fact_count": 56, "created_at": "2026-09-13T07:00:00Z", "created_by": 9001}
             state["closed"].append(item)
             route.fulfill(status=201, json=item)

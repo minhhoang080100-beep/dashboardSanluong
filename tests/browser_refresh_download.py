@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 from browser_auth_support import install_auth_fixture
 from browser_filter_support import custom_period, quarter_period, report_shortcut
 from browser_voyages import detail_fixture, report_fixture
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -40,7 +41,7 @@ def main():
         elif path.endswith("/progress"):
             terminal = path.split("/")[2]
             detail = detail_fixture(state["filters"], terminal, 1, 25)
-            route.fulfill(json={"header": detail["header"], "summary": detail["summary"], "planning": [], "daily": [], "shifts": [], "meta": {"filters": {"production_scope": query["production_scope"]}, "berth_rule_version": "initial-berth-v1"}})
+            route.fulfill(json={"header": detail["header"], "summary": detail["summary"], "planning": [], "daily": [], "shifts": [], "meta": {"filters": {"production_scope": query["production_scope"]}, "berth_rule_version": BERTH_RULE_VERSION}})
         elif path.endswith("/plan-progress"):
             route.fulfill(json={"eligible": True, "rows": []})
         else:

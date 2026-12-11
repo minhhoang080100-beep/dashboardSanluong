@@ -10,6 +10,7 @@ from browser_auth_support import install_auth_fixture
 from browser_management import open_workspace
 from browser_smoke import fixture
 from backend.control_store import milestone_pace, plan_period, saved_plan_period, throughput_progress_item
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -58,7 +59,7 @@ def setup(page, role='manager', permissions=None):
         elif path.endswith('/throughput-progress'):
             report = state['reports']['synthetic-governance']
             response = {'report_id': report['meta']['report_id'], 'period': report['meta']['filters'],
-                        'production_scope': 'nghe_tinh', 'berth_rule_version': 'initial-berth-v1',
+                        'production_scope': 'nghe_tinh', 'berth_rule_version': BERTH_RULE_VERSION,
                         'eligible': True, 'items': [], 'available_periods': [], 'other_scope_periods': [], 'reason': None}
             if state['pace']:
                 plan = {**deepcopy(base), 'id': 999, 'reference': 'SYNTHETIC-MILESTONE', 'version': 1,

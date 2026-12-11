@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BERTH_RULE_VERSION } from './production-scope.js';
 import { comparisonDates, comparisonMode, csvCell, dashboardCsv, dashboardRequestTimeout, dashboardResourceView, fetchDashboard, formatNumber, formatTimestamp, isCurrentDayPeriod, isoWeekValue, presetDates, ratioAvailability, todayInVietnam, validateDashboard, validateFilters, weekDates, withComparison } from './dashboard-data.js';
 
 const filters = { start_date: '2026-09-01', end_date: '2026-09-09', terminal: 'all', production_scope: 'nghe_tinh' };
@@ -12,7 +13,7 @@ function fixture() {
     directions: [{ name: 'Hàng xếp', tonnage: 100, value: 100 }],
     customers: [{ name: '=HYPERLINK("https://example.com")', terminal_name: 'Cửa Lò', volume: 100 }],
     voyages: [{ production_scope: 'nghe_tinh', initial_berth_id: 1, initial_berth_code: 'C1', initial_berth_at: '2026-09-01T07:00:00', berth_assignment_status: 'assigned', terminal_id: 'cua_lo', terminal_name: 'Cửa Lò', voyage_id: '1', vessel_name: 'Tàu kiểm thử', voyage_code: 'TEST-1', arrival_at: null, departure_at: null, first_operation_date: '2026-09-01', last_operation_date: '2026-09-01', tonnage: 100, teu: 2, record_count: 3, cargo_names: ['Hàng tổng hợp'] }],
-    meta: { berth_rule_version: 'initial-berth-v1', status: 'ok', generated_at: '2026-09-09T00:00:00Z', filters: { ...filters }, warnings: ['Quy tắc chưa đối soát'], definitions: { tonnage: 'Tấn' } },
+    meta: { berth_rule_version: BERTH_RULE_VERSION, status: 'ok', generated_at: '2026-09-09T00:00:00Z', filters: { ...filters }, warnings: ['Quy tắc chưa đối soát'], definitions: { tonnage: 'Tấn' } },
   };
 }
 
@@ -281,6 +282,7 @@ test('production scope and initial berth version must match even when dates and 
     (data) => { data.meta.filters.production_scope = 'vietsun'; },
     (data) => { delete data.meta.berth_rule_version; },
     (data) => { data.meta.berth_rule_version = 'operation-berth-v0'; },
+    (data) => { data.meta.berth_rule_version = 'initial-berth-v1'; },
     (data) => { data.voyages[0].production_scope = 'vietsun'; },
     (data) => { delete data.voyages[0].production_scope; },
   ]) {
@@ -313,7 +315,7 @@ test('CSV includes selected production scope and original berth evidence without
   const csv = dashboardCsv(data);
   assert.ok(csv.includes('"Cầu 5","Mã phạm vi","vietsun"'));
   assert.ok(csv.includes('"13","C5","2026-08-31T07:00:00","assigned"'));
-  assert.ok(csv.includes('initial-berth-v1'));
+  assert.ok(csv.includes(BERTH_RULE_VERSION));
   assert.equal(data.overview.total_tonnage, 100);
 });
 

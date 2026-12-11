@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 from browser_auth_support import install_auth_fixture
 from browser_filter_support import apply_report, custom_period
 from browser_smoke import fixture
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import expect, sync_playwright
 
 PLAN_PERIOD_QUERY_KEYS = {"period_type", "week", "month", "quarter", "year", "start_date", "end_date", "voyage_id"}
@@ -33,7 +34,7 @@ def install_navigation_fixture(page, role="admin", *, terminals=None):
             report = next(item for item in state["reports"] if item["report_id"] == path.split("/")[2])
             filters = report["filters"]
             route.fulfill(json={"report_id": report["report_id"], "period": filters,
-                                "production_scope": filters["production_scope"], "berth_rule_version": "initial-berth-v1",
+                                "production_scope": filters["production_scope"], "berth_rule_version": BERTH_RULE_VERSION,
                                 "eligible": filters["production_scope"] == "nghe_tinh", "items": [], "available_periods": [],
                                 "reason": "Chưa có kế hoạch được duyệt khớp kỳ và phạm vi báo cáo."})
         elif path.endswith("/plan-progress"):

@@ -9,6 +9,7 @@ import json
 from urllib.parse import parse_qs, urlparse
 
 from browser_smoke import fixture
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import Error, expect, sync_playwright
 from browser_auth_support import install_auth_fixture
 from browser_filter_support import apply_report
@@ -62,7 +63,7 @@ def detail_fixture(filters, terminal, page, page_size, operation_filter="with_va
                        "counts": counts, "total_all": counts["all"], "total": len(rows),
                        "total_pages": (len(rows) + page_size - 1) // page_size,
                        "rows": rows[(page - 1) * page_size:page * page_size]},
-        "meta": {"berth_rule_version": "initial-berth-v1", "filters": {**filters, "terminal": terminal, "voyage_id": "101", "operation_filter": operation_filter, "timezone": "Asia/Ho_Chi_Minh"},
+        "meta": {"berth_rule_version": BERTH_RULE_VERSION, "filters": {**filters, "terminal": terminal, "voyage_id": "101", "operation_filter": operation_filter, "timezone": "Asia/Ho_Chi_Minh"},
                  "generated_at": data["meta"]["generated_at"], "metric_coverage": coverage,
                  "operations_order": "operation_date, id"},
     }

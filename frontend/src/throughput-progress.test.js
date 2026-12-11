@@ -1,10 +1,11 @@
 import test from 'node:test';
+import { BERTH_RULE_VERSION } from './production-scope.js';
 import assert from 'node:assert/strict';
 import { completionView, planProvenance, progressPeriodLabel, progressPeriodOptions, reportSelectionForPlan, selectProgressItem, validateThroughputProgress } from './throughput-progress.js';
 
 const report = { meta: { report_id: 'snapshot-1', filters: { start_date: '2026-07-01', end_date: '2026-09-17', terminal: 'all', production_scope: 'nghe_tinh' } }, overview: { total_tonnage: 400, tonnage_status: 'ready' } };
 const item = { key: 'quarter/2026-Q3', period_type: 'quarter', start_date: '2026-07-01', end_date: '2026-09-30', target: 1000, actual: 400, actual_status: 'ready' };
-const response = () => ({ report_id: 'snapshot-1', production_scope: 'nghe_tinh', berth_rule_version: 'initial-berth-v1', period: { ...report.meta.filters }, eligible: true, reason: null, items: [{ ...item }] });
+const response = () => ({ report_id: 'snapshot-1', production_scope: 'nghe_tinh', berth_rule_version: BERTH_RULE_VERSION, period: { ...report.meta.filters }, eligible: true, reason: null, items: [{ ...item }] });
 
 test('weekly plans open Monday-to-date actuals while completed weeks retain Sunday', () => {
   const plan = { period_type: 'week', period_key: '2026-W38', period_start: '2026-09-14', period_end: '2026-09-20', terminal: 'all', metric: 'tonnage', status: 'approved', is_current: true };

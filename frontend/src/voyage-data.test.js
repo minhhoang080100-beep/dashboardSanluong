@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BERTH_RULE_VERSION } from './production-scope.js';
 import { fetchVoyageDetail, filterVoyages, paginateVoyages, validateVoyageDetail, validateVoyageList, validateVoyageProgress, voyageListError } from './voyage-data.js';
 
 const filters = { start_date: '2026-09-01', end_date: '2026-09-09', terminal: 'all', production_scope: 'nghe_tinh' };
@@ -13,7 +14,7 @@ function detail(operationFilter = 'all') {
       { id: '1', operation_date: '2026-09-01', shift_id: '1', shift_code: '1', cargo_name: 'Hàng kiểm thử', job_method: 'Tàu - Bãi', direction: 'Hàng dỡ', quantity: null, quantity_unit: null, weight: 1000.125, weight_unit: 'TAN', tonnage: 1000.125, teu: 10 },
       { id: '2', operation_date: '2026-09-01', shift_id: null, shift_code: null, cargo_name: 'Hàng kiểm thử', job_method: 'Tàu - Bãi', direction: 'Hàng dỡ', quantity: 0, quantity_unit: null, weight: null, weight_unit: 'TAN', tonnage: null, teu: 0 },
     ] },
-    meta: { berth_rule_version: 'initial-berth-v1', filters: { ...filters, terminal: 'cua_lo', voyage_id: '101', operation_filter: operationFilter }, generated_at: '2026-09-09T00:00:00Z' },
+    meta: { berth_rule_version: BERTH_RULE_VERSION, filters: { ...filters, terminal: 'cua_lo', voyage_id: '101', operation_filter: operationFilter }, generated_at: '2026-09-09T00:00:00Z' },
   };
   if (operationFilter === 'with_values') data.operations.rows = data.operations.rows.slice(0, 1);
   if (operationFilter === 'missing_weight') data.operations.rows = data.operations.rows.slice(1);
@@ -233,14 +234,14 @@ test('detail rejects cross-scope or legacy responses and retains initial berth b
 });
 
 test('whole-voyage progress validates scope, rule version and voyage before displaying lifetime actuals', () => {
-  const data = { header: { ...voyage }, planning: [], shifts: [], meta: { filters: { production_scope: 'nghe_tinh' }, berth_rule_version: 'initial-berth-v1' } };
+  const data = { header: { ...voyage }, planning: [], shifts: [], meta: { filters: { production_scope: 'nghe_tinh' }, berth_rule_version: BERTH_RULE_VERSION } };
   assert.equal(validateVoyageProgress(data, voyage, 'nghe_tinh'), data);
   assert.throws(() => validateVoyageProgress(data, voyage, 'vietsun'));
   for (const invalid of [
     { ...data, header: { ...voyage, voyage_id: 'other' } },
     { ...data, header: { ...voyage, production_scope: 'vietsun' } },
     { ...data, meta: { filters: data.meta.filters } },
-    { ...data, meta: { berth_rule_version: 'initial-berth-v1' } },
+    { ...data, meta: { berth_rule_version: BERTH_RULE_VERSION } },
   ]) assert.throws(() => validateVoyageProgress(invalid, voyage, 'nghe_tinh'));
 });
 

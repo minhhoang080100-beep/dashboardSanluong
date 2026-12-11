@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { BERTH_RULE_VERSION, PRODUCTION_SCOPES, REPORT_PRODUCTION_SCOPES, berthAssignmentLabel, initialBerthLabel, isProductionScope, isReportProductionScope, productionScopeDescription, productionScopeLabel } from './production-scope.js';
 import { sameClosedReportScope } from './management-data.js';
+
+test('frontend berth contract matches the backend rule version', () => {
+  const backend = readFileSync(new URL('../../backend/berth_scope.py', import.meta.url), 'utf8');
+  const version = backend.match(/^BERTH_RULE_VERSION\s*=\s*["']([^"']+)["']/m)?.[1];
+  assert.ok(version, 'backend must expose an explicit berth rule version');
+  assert.equal(BERTH_RULE_VERSION, version, 'update both contracts when the berth attribution rule changes');
+});
 
 test('report scope choices hide unclassified while the source and history contract keeps it', () => {
   assert.deepEqual(REPORT_PRODUCTION_SCOPES, { nghe_tinh: 'Cảng Nghệ Tĩnh', vietsun: 'Cầu 5' });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BERTH_RULE_VERSION } from './production-scope.js';
 import { sameClosedReportScope } from './management-data.js';
 import { buildPlanPayload, buildPlanUpdatePayload, buildUserPayload, canManage, parseVietnamesePlanAmount, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from './management-data.js';
 
@@ -21,8 +22,8 @@ test('management scope follows assigned terminals and roles', () => {
 
 test('closed reports compare only within the saved comparison mode and keep legacy defaults compatible', () => {
   const filters = { start_date: '2026-09-01', end_date: '2026-09-18', terminal: 'cua_lo', production_scope: 'nghe_tinh' };
-  const report = { meta: { filters, berth_rule_version: 'initial-berth-v1' } };
-  const legacy = { ...filters, berth_rule_version: 'initial-berth-v1' };
+  const report = { meta: { filters, berth_rule_version: BERTH_RULE_VERSION } };
+  const legacy = { ...filters, berth_rule_version: BERTH_RULE_VERSION };
   const previous = { ...legacy, comparison: 'previous_period' };
   const annual = { ...legacy, comparison: 'previous_year' };
   const annualReport = { meta: { ...report.meta, filters: { ...filters, comparison: 'previous_year' } } };

@@ -16,6 +16,7 @@ from browser_filter_support import apply_report, choose_period, custom_period, p
 from browser_smoke import fixture
 from backend import repository
 from backend.control_store import plan_period, saved_plan_period, throughput_progress_item
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import Error, expect, sync_playwright
 
 
@@ -106,7 +107,7 @@ def check_plan_scope_recovery(browser, url):
                 report = state["reports"][path.split("/")[2]]
                 filters = report["meta"]["filters"]
                 response = {"report_id": report["meta"]["report_id"], "period": dict(filters),
-                            "production_scope": "nghe_tinh", "berth_rule_version": "initial-berth-v1",
+                            "production_scope": "nghe_tinh", "berth_rule_version": BERTH_RULE_VERSION,
                             "eligible": True, "items": [], "available_periods": [], "other_scope_periods": [],
                             "reason": "Chưa có kế hoạch được duyệt khớp kỳ và phạm vi báo cáo."}
                 if state["ready"] and filters["terminal"] == "cua_lo":
@@ -204,7 +205,7 @@ def main():
         filters = report["meta"]["filters"]
         eligible = filters["production_scope"] == "nghe_tinh"
         result = {"report_id": report["meta"]["report_id"], "period": dict(filters),
-                  "production_scope": filters["production_scope"], "berth_rule_version": "initial-berth-v1",
+                  "production_scope": filters["production_scope"], "berth_rule_version": BERTH_RULE_VERSION,
                   "eligible": eligible, "reason": None, "items": [], "available_periods": []}
         if not eligible:
             result["reason"] = "Chỉ đối chiếu kế hoạch Nghệ Tĩnh với cùng phạm vi sản lượng."

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from browser_auth_support import install_auth_fixture
 from browser_voyages import detail_fixture, report_fixture
+from backend.berth_scope import BERTH_RULE_VERSION
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -46,7 +47,7 @@ def operation_fixture(report, selection):
                 "total_pages": (len(selected) + size - 1) // size,
                 "counts": {key: len(value) for key, value in groups.items()},
                 "rows": selected[(page - 1) * size:page * size]},
-            "meta": {"report_id": report["meta"]["report_id"], "filters": {**selection, "production_scope": filters["production_scope"]}, "berth_rule_version": "initial-berth-v1",
+            "meta": {"report_id": report["meta"]["report_id"], "filters": {**selection, "production_scope": filters["production_scope"]}, "berth_rule_version": BERTH_RULE_VERSION,
                      "source_read_at": report["meta"]["source_read_at"]}}
 
 
@@ -99,7 +100,7 @@ def main():
                 filters = {key: data["meta"]["filters"][key] for key in ("start_date", "end_date", "terminal", "production_scope")}
                 detail = detail_fixture(filters, terminal, 1, 25)
                 route.fulfill(json={"header": detail["header"], "summary": detail["summary"], "shifts": [], "planning": [],
-                    "meta": {"scope": "whole_voyage", "filters": {"production_scope": query["production_scope"]}, "berth_rule_version": "initial-berth-v1", "source_read_at": data["meta"]["source_read_at"]}})
+                    "meta": {"scope": "whole_voyage", "filters": {"production_scope": query["production_scope"]}, "berth_rule_version": BERTH_RULE_VERSION, "source_read_at": data["meta"]["source_read_at"]}})
                 return
             identifier = query.get("report_id")
             if identifier in state["expired"]:
