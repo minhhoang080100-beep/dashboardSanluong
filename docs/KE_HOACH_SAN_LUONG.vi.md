@@ -20,7 +20,7 @@ Tài khoản **Quản lý** hoặc **Quản trị** được cấp quyền **Nh�
 2. Chọn kỳ **tuần / tháng / quý / năm / tùy chọn**; nhập kỳ tương ứng. Khoảng ngày tùy chọn tối đa 366 ngày. Có thể lập kế hoạch cho kỳ tương lai.
 3. Chọn **Toàn công ty** hoặc xí nghiệp. Chọn **Sản lượng thông qua (tấn)**, nhập chỉ tiêu và văn bản hoặc nguồn giao kế hoạch. Nhập số theo cách viết Việt Nam: `150.000` là 150 nghìn tấn; `150.000,5` là 150 nghìn phẩy 5 tấn. Cũng có thể nhập `150000`. Kiểm tra giá trị diễn giải ngay dưới ô nhập; tối đa 6 chữ số thập phân.
 4. Nếu cần đánh giá tiến độ theo thời gian, thêm các **Mốc tiến độ lũy kế** theo hướng dẫn bên dưới. Lưu bản nháp và kiểm tra lại.
-5. Người được cấp quyền **Duyệt kế hoạch**, chưa từng tạo hoặc sửa phiên bản này, kiểm tra và bấm **Duyệt**. Bản nháp chưa dùng để tính tiến độ. Người nhập không tự duyệt phiên bản của mình, kể cả khi có quyền quản trị.
+5. Người có quyền **Duyệt kế hoạch** kiểm tra căn cứ và chỉ tiêu rồi bấm **Duyệt**. Bản nháp chưa dùng để tính tiến độ. Điều kiện tự duyệt được mô tả ở phần phân quyền bên dưới.
 6. Bấm **Xem tiến độ** sau khi duyệt hoặc tại dòng kế hoạch đã duyệt đang có hiệu lực. Dashboard tự mở đúng phạm vi, từ ngày đầu kỳ đến hôm nay hoặc ngày cuối kỳ nếu kỳ đã kết thúc. Kế hoạch tương lai vẫn lưu và duyệt được; chưa xem tiến độ trước ngày bắt đầu.
 
 Trên thanh tiến độ, **Kế hoạch đối chiếu** liệt kê các kỳ đã duyệt trong phạm vi đang xem. Chọn kế hoạch năm khi đang xem tháng sẽ mở báo cáo từ đầu năm, không lấy sản lượng riêng của tháng chia cho chỉ tiêu cả năm. Kế hoạch chưa đủ hai xí nghiệp khi xem toàn công ty sẽ báo thiếu chỉ tiêu, không hiển thị tỷ lệ giả.
@@ -80,9 +80,11 @@ Trong **Quản trị → Tài khoản**, quản trị viên cấp riêng hai quy
 | Quyền | Thao tác |
 |---|---|
 | Nhập và sửa kế hoạch | Tạo, nhập Excel, sửa/hủy bản nháp, tạo phiên bản mới; xóa bản nháp hoặc bản đã hủy |
-| Duyệt kế hoạch | Duyệt bản nháp hợp lệ của người khác; xóa bản đã duyệt |
+| Duyệt kế hoạch | Duyệt bản nháp hợp lệ theo chính sách phê duyệt và xóa bản đã duyệt |
 
-Mặc định hệ thống áp dụng **người nhập khác người duyệt**: người tạo và bất kỳ người nào từng sửa phiên bản đều không được duyệt phiên bản đó, kể cả quản trị viên. Được cấp cả hai quyền nghĩa là có thể nhập một kế hoạch và duyệt kế hoạch khác do người khác lập; không bỏ qua quy tắc này. Nút duyệt không khả dụng sẽ kèm lý do. Cần có ít nhất một người duyệt phù hợp trong phạm vi kế hoạch; không dùng tài khoản dùng chung để thay người duyệt.
+Mặc định người tạo hoặc từng sửa một phiên bản không được duyệt phiên bản đó. Khi nút **Duyệt** bị khóa, lý do hiển thị bên dưới nút.
+
+Để cho phép riêng tài khoản `admin` duyệt bản nháp do mình lập hoặc sửa, giữ chính sách `DASHBOARD_PLAN_APPROVAL_POLICY=separate_approver` (mặc định) và đặt `DASHBOARD_PLAN_SELF_APPROVER=admin` trong môi trường của tiến trình backend. Chỉ tài khoản có đúng tên đăng nhập này, vai trò quản trị và quyền duyệt trong phạm vi kế hoạch mới được hưởng ngoại lệ. Để bỏ ngoại lệ, xóa biến `DASHBOARD_PLAN_SELF_APPROVER`. Sau khi thay đổi, khởi động lại backend và tải lại danh sách kế hoạch. Bản nháp hiện có vẫn cần được duyệt thủ công. Lịch sử lưu người duyệt và thời điểm duyệt.
 
 Thay đổi quyền kết thúc các phiên đăng nhập hiện tại của tài khoản. Mục **Nhật ký quản trị tài khoản** lưu việc tạo tài khoản, đổi quyền và đặt lại mật khẩu; có thể lọc theo xí nghiệp, ID tài khoản và thao tác. Nội dung nhật ký không hiển thị mật khẩu.
 

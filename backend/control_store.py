@@ -297,6 +297,7 @@ class ControlStore:
         self.plan_approval_policy = plan_approval_policy or os.environ.get('DASHBOARD_PLAN_APPROVAL_POLICY', 'separate_approver')
         if self.plan_approval_policy not in {'allow_self', 'separate_approver'}:
             raise ValueError('Invalid plan approval policy')
+        self.plan_self_approver = os.environ.get('DASHBOARD_PLAN_SELF_APPROVER', '').strip().lower()
         if not 1 <= session_ttl_seconds <= 86400:
             raise ValueError("Session lifetime must be between 1 and 86400 seconds")
         self.session_ttl_seconds = session_ttl_seconds
@@ -769,6 +770,10 @@ class ControlStore:
             return 'Tài khoản chưa có quyền duyệt kế hoạch.'
         if highest is not None and row['version'] <= highest:
             return 'Đã có phiên bản mới hơn được duyệt.'
+        # The exception is one named admin, checked against the current database
+        # identity. It never grants approval permission or expands terminal scope.
+        if actor['role'] == 'admin' and actor['username'] == self.plan_self_approver:
+            return None
         if self.plan_approval_policy == 'separate_approver' and (
                 row['created_by'] == actor['id'] or row['updated_by'] == actor['id']
                 or db.execute("SELECT 1 FROM plan_events WHERE plan_id=? AND actor_id=? AND action IN ('created','updated') LIMIT 1",

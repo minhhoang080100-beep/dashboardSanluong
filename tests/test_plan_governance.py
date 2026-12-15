@@ -231,6 +231,58 @@ def test_separate_approval_blocks_any_prior_editor_and_policy_keeps_old_defaults
     assert strict.approve_plan(independent, row['id'], row['revision'])['status'] == 'approved'
 
 
+def test_named_admin_can_approve_existing_own_draft_over_http(state, monkeypatch):
+    store, admin, session, _ = state
+    monkeypatch.setenv('DASHBOARD_PLAN_APPROVAL_POLICY', 'separate_approver')
+    strict = ControlStore(store.path, clock=store.clock)
+    row = strict.create_plan(admin, **plan(terminal='all', month='2026-12', amount='300000'))
+    assert row['can_approve'] is False
+    monkeypatch.setenv('DASHBOARD_PLAN_SELF_APPROVER', 'admin')
+    configured = ControlStore(store.path, clock=store.clock)
+    monkeypatch.setattr(app.state, 'control_store', configured, raising=False)
+    path = f"/api/plans/{row['id']}"
+    headers = {'Authorization': 'Bearer ' + session['token']}
+    with TestClient(app) as client:
+        draft = client.get('/api/plans?status=draft', headers=headers).json()['items'][0]
+        assert draft['can_approve'] and draft['approval_block_reason'] is None
+        assert draft['revision'] == row['revision'] and draft['status'] == 'draft'
+        updated = configured.update_plan(admin, row['id'], row['revision'], note='Checked')
+        assert client.post(path + '/approve', headers=headers,
+                           json={'expected_revision': row['revision']}).status_code == 409
+        result = client.post(path + '/approve', headers=headers,
+                             json={'expected_revision': updated['revision']})
+        assert result.status_code == 200 and result.json()['approved_by'] == admin['id']
+        saved = client.get(path, headers=headers).json()
+        assert saved['status'] == 'approved' and not saved['can_approve']
+        assert [e['action'] for e in saved['history']] == ['created', 'updated', 'approved']
+
+
+def test_named_exception_requires_matching_login_admin_role_and_approval_permission(state, monkeypatch):
+    store, admin, _, _ = state
+    other = account(store, admin, role='admin', username='otheradmin')['user']
+    manager = account(store, admin, role='manager', username='manager')['user']
+    monkeypatch.setenv('DASHBOARD_PLAN_APPROVAL_POLICY', 'separate_approver')
+    for user, named_login in [(other, 'admin'), (manager, 'admin'), (manager, 'manager')]:
+        monkeypatch.setenv('DASHBOARD_PLAN_SELF_APPROVER', named_login)
+        configured = ControlStore(store.path)
+        row = configured.create_plan(user, **plan())
+        assert not configured.get_plan(user, row['id'])['can_approve']
+        with pytest.raises(ControlError) as failure:
+            configured.approve_plan(user, row['id'], row['revision'])
+        assert failure.value.code == 'PLAN_SELF_APPROVAL_FORBIDDEN'
+        configured.cancel_plan(user, row['id'], row['revision'], 'Next case')
+
+    monkeypatch.setenv('DASHBOARD_PLAN_SELF_APPROVER', 'otheradmin')
+    configured = ControlStore(store.path)
+    row = configured.create_plan(other, **plan())
+    assert row['can_approve']
+    configured.update_user(admin, other['id'], plan_permissions=['create'])
+    assert not configured.get_plan(other, row['id'])['can_approve']
+    with pytest.raises(ControlError) as failure:
+        configured.approve_plan(other, row['id'], row['revision'])
+    assert failure.value.code == 'PLAN_PERMISSION_REQUIRED'
+
+
 def test_unconfigured_application_defaults_to_separate_approver_without_admin_bypass(state, monkeypatch):
     store, admin, _, _ = state
     row = store.create_plan(admin, **plan())

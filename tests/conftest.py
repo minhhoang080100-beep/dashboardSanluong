@@ -8,6 +8,7 @@ def legacy_plan_approval_policy(monkeypatch):
     # Production defaults to separate people; policy tests explicitly clear
     # this test-only override to exercise that default and its enforcement.
     monkeypatch.setenv('DASHBOARD_PLAN_APPROVAL_POLICY', 'allow_self')
+    monkeypatch.delenv('DASHBOARD_PLAN_SELF_APPROVER', raising=False)
 
 
 @pytest.fixture(autouse=True)
