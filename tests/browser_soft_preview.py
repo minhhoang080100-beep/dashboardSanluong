@@ -1,7 +1,7 @@
-"""Check the separate Soft UI entry against local Vite with intercepted data.
+"""Check the default Soft UI dashboard against local Vite with intercepted data.
 
 Run tests/browser_soft_preview.py --url http://127.0.0.1:5173
-after starting the frontend with --config vite.preview.config.js.
+after starting the frontend with npm run dev.
 """
 import argparse
 import json
@@ -77,6 +77,7 @@ def check_scoped_account(page, url, role, terminals):
     check_navigation(page)
     account = page.locator(".sidebar-account")
     account.locator("summary").click()
+    expect(account.get_by_role("link", name="Giao diện cũ")).to_have_attribute("href", "/classic.html")
     expect(account.locator('a[href="#api-inspector"]')).to_have_count(0)
     expect(account.locator('a[href="#admin"]')).to_have_count(1 if role == "admin" else 0)
     page.keyboard.press("Escape")
@@ -156,7 +157,7 @@ def main():
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", headless=True)
-        url = f"{origin.scheme}://{origin.netloc}/soft-ui.html"
+        url = f"{origin.scheme}://{origin.netloc}{origin.path or '/'}"
 
         def new_page():
             tab = browser.new_page(viewport={"width": 1440, "height": 1000},

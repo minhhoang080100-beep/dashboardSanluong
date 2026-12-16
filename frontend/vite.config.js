@@ -5,6 +5,11 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   return {
     plugins: [react()],
+    build: {
+      rolldownOptions: {
+        input: { dashboard: 'index.html', classic: 'classic.html' },
+      },
+    },
     server: {
       proxy: {
         '/api': {

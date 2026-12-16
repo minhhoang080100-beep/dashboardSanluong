@@ -2,11 +2,11 @@ import { defineConfig } from 'vite';
 import baseConfig from './vite.config.js';
 
 // Only this optional local preview configuration restricts API writes.
-// The normal Vite/build configuration and deployed application are unchanged.
 export default defineConfig(async (environment) => {
   const base = typeof baseConfig === 'function' ? await baseConfig(environment) : baseConfig;
   return {
     ...base,
+    define: { ...base.define, 'import.meta.env.VITE_READ_ONLY_PREVIEW': JSON.stringify(environment.command === 'serve') },
     plugins: [
       ...(base.plugins || []),
       {
