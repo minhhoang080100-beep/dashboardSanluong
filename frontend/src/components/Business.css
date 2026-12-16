@@ -91,6 +91,11 @@
 .biz-scroll .biz-text { white-space: normal; text-align: left; min-width: 100px; overflow-wrap: anywhere; }
 .biz-scroll .biz-text:last-child { min-width: 260px; }
 .biz-note { margin-top: 14px; }
+.biz-warning {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 14px; border-radius: 12px;
+  color: #72470b; background: #fcf1dc; font-size: 13px; line-height: 1.5;
+}
+.biz-warning svg { flex: none; margin-top: 1px; }
 .biz-page { margin: 12px 0; justify-content: end; }
 .biz-empty { text-align: center; padding: 36px; }
 .biz-empty h2, .biz-empty p { margin: 12px auto; }

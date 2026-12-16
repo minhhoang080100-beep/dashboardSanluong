@@ -47,7 +47,7 @@ test('only approved changes enter the adjusted columns, raw Bravo amounts stay i
     ['Tháng 02', 200, 15, -8, 1, 192, 208],
   ]);
   assert.deepEqual(monthly.total, ['Tổng cộng', 300, 26, 12, 3, 312, 341]);
-  for (const view of ['items', 'goods', 'units', 'months', 'invoiceTons', 'monthlyTons', 'unitTons']) {
+  for (const view of ['items', 'goods', 'units', 'months', 'statuses', 'invoiceTons', 'monthlyTons', 'unitTons']) {
     const table = businessTable(ctx, view);
     assert.ok(table.rows.every((r) => r.length === table.headers.length), view);
     assert.equal(table.total.length,table.headers.length);
@@ -126,6 +126,85 @@ test('goods and unit tables retain original amounts, including unknowns and zero
   assert.deepEqual(units.rows[3].slice(1), [5, 1, 6]);
 });
 
+test('unrecorded money remains blank, measured zero and approved-only values stay explicit', () => {
+  const snapshot = fixture();
+  snapshot.report.labels['008'] = 'Văn phòng';
+  snapshot.report.months[0].posted.byCode['?'].vp = [0, 0];
+  const posted = selectReport(snapshot, '1', 'posted');
+  assert.deepEqual(businessTable(posted, 'items').rows[2].slice(1), Array(6).fill(null));
+  assert.deepEqual(businessTable(posted, 'units').rows[2].slice(1), [0, 0, 0]);
+  const issued = selectReport(snapshot, '1', 'issued');
+  assert.deepEqual(businessTable(issued, 'items').rows[1].slice(1), [null, null, null]);
+  assert.deepEqual(businessTable(issued, 'units').rows[2].slice(1), [null, null, null]);
+  snapshot.adjustments.push({ month:1, category:'008', status:'approved', net:20, vat:-1 });
+  const corrected = businessTable(selectReport(snapshot, '1', 'posted'), 'items');
+  assert.deepEqual(corrected.rows[2].slice(1), [null, null, 20, -1, 20, 19]);
+  assert.equal(corrected.total.at(-1), 152);
+});
+
+const invoice = (docs, lines, net, vat, missingNumbers=0, matchingReferences=0) =>
+  ({docs, lines, net, vat, missingNumbers, matchingReferences});
+
+test('status totals use raw invoice fields and preserve issued documents with missing numbers', () => {
+  const snapshot = fixture();
+  const [jan, feb] = snapshot.report.months;
+  jan.posted.invoiceStatuses = {0:invoice(2,2,40,5,1),1:invoice(1,2,60,6,1)};
+  jan.issued.invoiceStatuses = {1:invoice(1,2,60,6,1)};
+  feb.posted.invoiceStatuses = {1:invoice(1,1,90,7),2:invoice(1,1,110,8)};
+  const model = businessTable(selectReport(snapshot,'','posted'),'statuses');
+  assert.deepEqual(model.rows, [
+    ['0 · Chưa phát hành', 2, 1, 2, 40, 5, 45],
+    ['1 · Đã phát hành, chưa thanh toán', 2, 1, 3, 150, 13, 163],
+    ['2 · Đã phát hành, đã thanh toán', 1, 0, 1, 110, 8, 118],
+  ]);
+  assert.deepEqual(model.total, ['Tổng cộng',5,2,6,300,26,326]);
+  const issued = businessTable(selectReport(snapshot,'1','issued'),'statuses');
+  assert.deepEqual(issued.total, ['Tổng cộng',1,1,2,60,6,66]);
+  assert.match(issued.rows[0][0],/Đã phát hành/);
+  const csv = businessCsv(issued, ['Trạng thái']);
+  assert.match(csv,/Trống số HĐĐT/);
+  assert.match(csv,/Cần kiểm tra thêm 1 chứng từ/);
+  jan.issued.invoiceStatuses[1].matchingReferences = 1;
+  const updated = businessTable(selectReport(snapshot,'1','posted'),'statuses');
+  assert.match(updated.note,/Trong 1 chứng từ đã phát hành trống số HĐĐT, 1 có số chứng từ trùng số đính kèm/);
+  assert.doesNotMatch(updated.note,/Cần kiểm tra thêm/);
+});
+
+test('unknown and unrecorded statuses retain their original amounts and blank missing-number count', () => {
+  const snapshot = fixture();
+  snapshot.report.months[0].posted.invoiceStatuses = {'?':invoice(1,1,30,6),12:invoice(2,3,70,5)};
+  const model = businessTable(selectReport(snapshot,'','posted'),'statuses');
+  assert.equal(model.rows[0][0], '12 · Chưa xác định');
+  assert.equal(model.rows[1][0], '? · Chưa xác định');
+  assert.deepEqual(model.rows[2], ['Chưa có dữ liệu trạng thái',2,null,2,200,15,215]);
+  assert.deepEqual(model.total, ['Tổng cộng',5,null,6,300,26,326]);
+  assert.match(model.note,/chưa lưu chi tiết/);
+});
+
+test('notes follow the period and mode, use signed VAT deltas and do not invent a missing delta', () => {
+  const snapshot = fixture();
+  const [jan, feb] = snapshot.report.months;
+  Object.assign(jan.posted, {taxMismatch:1, vatDelta:-2, vatOnlyCount:1, vatOnly:-4});
+  Object.assign(feb.posted, {taxMismatch:0, vatOnlyCount:0, vatOnly:0});
+  const model = businessTable(selectReport(snapshot,'','posted'),'goods');
+  assert.match(model.warning,/1 chứng từ/);
+  assert.match(model.warning,/-2 đồng/);
+  assert.match(model.note,/1 dòng chưa gắn mặt hàng, tổng trước VAT 5 đồng/);
+  assert.match(model.note,/5 đồng thu nhập khác \(TK 711\)/);
+  assert.match(model.note,/tổng VAT -4 đồng/);
+  assert.match(businessCsv(model, []),/-2 đồng/);
+  for (const ctx of [selectReport(snapshot,'2','posted'),selectReport(snapshot,'1','issued')]) {
+    const scoped = businessTable(ctx, 'goods');
+    assert.equal(scoped.warning, '');
+    assert.doesNotMatch(scoped.note,/TK 711|chưa gắn|tổng VAT/);
+  }
+  jan.posted.vatDelta = 2;
+  assert.match(selectReport(snapshot,'1','posted').revenueNotes.warning,/\+2 đồng/);
+  delete jan.posted.vatDelta;
+  assert.match(selectReport(snapshot,'1','posted').revenueNotes.warning,/1 chứng từ/);
+  assert.doesNotMatch(selectReport(snapshot,'1','posted').revenueNotes.warning,/đồng/);
+});
+
 const split = (fields) => ({quay:0, ambiguous:0, missing:0, other:0, adjustment:0, unknownQty:0, ...fields});
 
 test('invoice tonnes are grouped by exact commodity and keep unknown quantities apart from zero', () => {
@@ -153,6 +232,7 @@ test('invoice tonnes are grouped by exact commodity and keep unknown quantities 
   assert.deepEqual(monthly.total, model.total);
   assert.deepEqual(monthly.rows[0], ['Tháng 01', 2.25, 2, 0, 0, 0.5, -0.25, 1]);
   assert.match(businessCsv(model, [ctx.name]), /Không dùng tổng này làm sản lượng thông qua/);
+  assert.match(model.note, /“Thiếu mặt hàng” đã loại các dòng thuộc cột điều chỉnh/);
   const single = businessTable(selectReport(snapshot,'1','posted'),'invoiceTons');
   assert.deepEqual(single.rows[1], ['Chưa xác định mặt hàng', null, null, null, null, null, null, 1]);
   assert.deepEqual(single.total, ['Tổng cộng', 2.25, 2, 0, 0, 0.5, -0.25, 1]);

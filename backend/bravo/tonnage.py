@@ -34,6 +34,11 @@ def _name(value):
     return " ".join(normalize("NFC", value or "").casefold().split())
 
 
+def normalize_unit(value):
+    """Match canonical Unicode and spacing without converting sizes or guessing units."""
+    return _name(value)
+
+
 def _is_quay(row):
     expected = QUAY_SERVICES.get(row.service)
     return bool(expected and (row.category or "").strip() == "002"
@@ -46,7 +51,7 @@ def empty_breakdown():
 
 def allocate(bill, goods):
     """Every tonne row enters one bucket. Never deduplicate by equal quantity."""
-    rows = [r for r in bill["lines"] if _name(r.uom) == "tấn"]
+    rows = [r for r in bill["lines"] if normalize_unit(r.uom) == "tấn"]
     # Include incomplete and reversed movement lines in this count too.
     movements = Counter(r.commodity for r in rows if _is_quay(r))
     for row in rows:

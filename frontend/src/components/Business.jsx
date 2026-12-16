@@ -12,7 +12,8 @@ const tabs = [
   ['adjustments', 'Điều chỉnh', FilePenLine],
 ];
 const views = {
-  revenue: [['items','Theo khoản mục'], ['goods','Theo mặt hàng'], ['units','Theo đơn vị'], ['months','Theo tháng']],
+  revenue: [['items','Theo khoản mục'], ['goods','Theo mặt hàng'], ['units','Theo đơn vị'],
+    ['months','Theo tháng'], ['statuses','Theo trạng thái']],
   volume: [['invoiceTons','Theo hóa đơn Bravo'], ['unitTons','Theo xí nghiệp'], ['monthlyTons','Theo tháng']],
 };
 const modeNames = { posted:'Đã hạch toán', issued:'Chỉ đã phát hành' };
@@ -222,6 +223,9 @@ function Workspace({snapshot, user, onSave, busy, onReload, error, onForbidden})
       </select></label>}
     </div>
     <Metrics items={cards(ctx,tab)}/>
+    {tab==='revenue' && ctx.revenueNotes.warning && <p role="status" className="biz-warning">
+      <CircleAlert aria-hidden="true" size={17}/>{ctx.revenueNotes.warning}
+    </p>}
     {tab!=='adjustments' && <>
       <Trend ctx={ctx} tab={tab} onSelect={setPeriod}/>
       <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} onForbidden={onForbidden}/>

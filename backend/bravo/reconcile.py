@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from itertools import groupby
 
-from .model import ACCOUNTS, CATEGORIES, PUBLISHED, dong
+from .model import ACCOUNTS, CATEGORIES, dong, is_published
 from . import tonnage
 
 
@@ -33,7 +33,7 @@ def _bill(lines):
     if unit == "other" or total != net + vat:
         unit = None
     return dict(lines=included, header=h, unit=unit, gross=total, net=net, vat=vat,
-                issued=h.invoice_status in PUBLISHED,
+                issued=is_published(h.invoice_status),
                 number=_number(getattr(h, "invoice_number", None)))
 
 
@@ -81,7 +81,7 @@ def _goods(lines, goods):
         group["lines"] += 1
         group["net"] += dong(r.amount)
         group["vat"] += dong(r.tax)
-        if (r.uom or "").strip().casefold() == "tấn" and r.qty is not None:
+        if tonnage.normalize_unit(r.uom) == "tấn" and r.qty is not None:
             qty = Decimal(str(r.qty))
             group["tonQty"] = (group["tonQty"] or Decimal(0)) + qty
             # Use each service line's account, including mixed-unit invoices.

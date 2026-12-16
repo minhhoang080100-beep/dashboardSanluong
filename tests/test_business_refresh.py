@@ -81,6 +81,80 @@ def test_full_year_ignores_excel_and_reloads_all_months(source):
         parse_report(json.dumps(payload).encode())
 
 
+def test_signed_tax_and_invoice_statuses_survive_native_projection(source, monkeypatch):
+    rows = [line(1, booked=date(2026, 1, 2), uom=" TẤN ", invoice_number="private-id", vat=7, gross=107),
+            line(2, doc=2, invoice_status=0, amount=0, subtotal=0, tax=-4, vat=-4, gross=-4, qty=None),
+            line(3, doc=3, invoice_status=12)]
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: rows)
+    data, status = live.refresh_if_due(load_report())
+    assert status == "updated" and b"private-id" not in source[0].read_bytes()
+    jan, feb = data["months"]
+    assert jan["issued"]["vatDelta"] == 1 and jan["issued"]["taxMismatch"] == 1
+    goods = jan["posted"]["audit"]["goods"]["Đá"]
+    # A VAT mismatch leaves the invoice total unreconciled, so no quay allocation.
+    assert goods["tonBreakdown"]["ambiguous"] == goods["tonQty"] == jan["posted"]["tonQty"] == 1.25
+    assert goods["tonBreakdown"]["quay"] == 0
+    assert (feb["posted"]["vatOnlyCount"], feb["posted"]["vatOnly"]) == (1, -4)
+    assert set(feb["posted"]["invoiceStatuses"]) == {"0", "12"}
+    assert feb["issued"]["invoiceStatuses"] == {} and feb["issued"]["vatOnlyCount"] == 0
+
+
+def test_reject_partial_inconsistent_or_identifying_status_data(source):
+    live.refresh_if_due(load_report())
+    payload = json.loads(source[0].read_bytes())
+    for case in ("missing", "key", "balance", "subset", "count", "references", "detail", "zero", "delta"):
+        bad = deepcopy(payload)
+        jan = bad["months"][0]
+        s = jan["posted"]
+        group = s["invoiceStatuses"]["1"]
+        if case == "missing":
+            del s["vatOnly"]
+        elif case == "key":
+            s["invoiceStatuses"]["01"] = s["invoiceStatuses"].pop("1")
+        elif case == "balance":
+            group["net"] += 1
+        elif case == "subset":
+            jan["issued"]["invoiceStatuses"]["1"]["missingNumbers"] = 0
+        elif case == "count":
+            group["missingNumbers"] = 2
+        elif case == "references":
+            group["matchingReferences"] = 2
+        elif case == "detail":
+            group["invoice_number"] = "private"
+        elif case == "zero":
+            s["vatOnly"] = 1
+        elif case == "delta":
+            s["vatDelta"] = 1
+        if case != "subset":
+            jan["issued"] = deepcopy(s)
+        with pytest.raises(ValueError):
+            parse_report(json.dumps(bad).encode())
+
+
+@pytest.mark.parametrize("outage", [True, False])
+def test_migrate_recent_bravo_snapshot_once_or_keep_it_on_error(source, monkeypatch, outage):
+    file, queries = source
+    live.refresh_if_due(load_report())
+    old = json.loads(file.read_bytes())
+    for month in old["months"]:
+        for mode in ("posted", "issued"):
+            for key in ("invoiceStatuses", "vatDelta", "vatOnlyCount", "vatOnly"):
+                month[mode].pop(key)
+    save_report(file, old)
+    original = file.read_bytes()
+    before = load_report()
+    archive = file.with_name(f"report.2026.{before['report_id']}.json")
+    if outage:
+        monkeypatch.setattr(live, "read_sales", lambda *a, **kw: [])
+        assert live.refresh_if_due(before) == (before, "failed")
+        assert original == file.read_bytes() and not archive.exists()
+    else:
+        data, status = live.refresh_if_due(before)
+        assert status == "updated" and archive.read_bytes() == original
+        assert data["months"][0]["posted"]["invoiceStatuses"]["1"]["docs"] == 1
+        assert live.refresh_if_due(data) == (data, "current") and len(queries) == 2
+
+
 def test_no_seed_and_busy_or_disabled_reader(source, monkeypatch):
     file, queries = source
     data = load_report()

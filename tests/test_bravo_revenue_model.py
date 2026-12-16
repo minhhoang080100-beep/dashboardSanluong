@@ -63,6 +63,26 @@ def test_issued_subset_keeps_signed_adjustments_and_excludes_unpublished_or_canc
     assert (data["posted"]["docs"], data["posted"]["net"]) == (10, 800)
     issued = data["issued"]
     assert (issued["docs"], issued["adjustments"], issued["net"], issued["vat"]) == (6, 2, 400, 32)
+    assert set(issued["invoiceStatuses"]) == set("123678")
+    assert issued["invoiceStatuses"]["6"] == dict(
+        docs=1, lines=1, net=-100, vat=-8, missingNumbers=1, matchingReferences=0)
+
+
+def test_status_by_document_only_counts_revenue_lines_and_never_exports_invoice_numbers():
+    shared = dict(doc="d1", subtotal=250, vat=19, invoice_number="private-number", matching_reference=1)
+    data = monthly(row(1, **shared), row(2, **shared),
+                   row(3, **shared, amount=50, tax=4, account="1561"),
+                   row(4, invoice_number="   ", matching_reference=1, tax=7, vat=8),
+                   row(5, invoice_status=0, invoice_number="unpublished-number"),
+                   row(6, invoice_status=None), row(7, invoice_status=12))
+    assert data["issued"]["invoiceStatuses"] == {
+        "1": dict(docs=2, lines=3, net=300, vat=23, missingNumbers=1, matchingReferences=1)}
+    assert set(data["posted"]["invoiceStatuses"]) == {"0", "1", "12", "?"}
+    assert data["posted"]["invoiceStatuses"]["0"]["missingNumbers"] == 0
+    assert (data["posted"]["taxMismatch"], data["posted"]["vatDelta"]) == (2, 0)
+    assert "private-number" not in json.dumps(data) and "unpublished-number" not in json.dumps(data)
+    with pytest.raises(ValueError):
+        monthly(row(1, **shared), row(2, **{**shared, "invoice_number": "other"}))
 
 
 @pytest.mark.parametrize("records", [

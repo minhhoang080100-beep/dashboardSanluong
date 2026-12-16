@@ -3,6 +3,18 @@ export const formatValue = (n) => n == null ? '—' : typeof n === 'number' ? nu
 export const signed = (n) => (n > 0 ? '+' : '') + formatValue(n);
 export const monthLabel = (m) => 'Tháng ' + String(m).padStart(2, '0');
 const sites = { cl: 'Cửa Lò', bt: 'Bến Thủy', vp: 'Văn phòng', other: 'Thu nhập khác' };
+const invoiceLabels = {
+  0: 'Chưa phát hành',
+  1: 'Đã phát hành, chưa thanh toán',
+  2: 'Đã phát hành, đã thanh toán',
+  3: 'Bị điều chỉnh',
+  4: 'Đã hủy',
+  5: 'Đã phát hành, chưa ký số',
+  6: 'Điều chỉnh',
+  7: 'Điều chỉnh, chưa ký duyệt',
+  8: 'Đã thông báo sai sót',
+  9: 'Hủy, chưa ký duyệt',
+};
 const summary = (rows, fn) => {
   let total = 0;
   for (const r of rows) {
@@ -18,10 +30,29 @@ const known = (rows, fn) => {
 };
 const byValue = (idx) => (a, b) => Math.abs(b[idx] || 0) - Math.abs(a[idx] || 0);
 const pull = (rows, field) => summary(rows, (r) => r[field]);
-
+const gross = (net, vat) => net == null || vat == null ? null : net + vat;
+const sourceAmounts = (parts) => parts.length ? [pull(parts, 0), pull(parts, 1)] : [null, null];
 
 export function monthTons(stats) {
   return known(Object.values(stats.audit.goods), (g) => g.tonQty);
+}
+
+function revenueNotes(stats) {
+  const taxMismatch = pull(stats, 'taxMismatch');
+  const vatDelta = summary(stats, (s) => s.taxMismatch === 0 ? 0 : s.vatDelta);
+  const vatOnlyCount = summary(stats, (s) => s.vatOnlyCount ?? s.audit.vatOnlyCount);
+  const vatOnly = summary(stats, (s) => s.vatOnly ?? s.audit.vatOnly);
+  const others = stats.flatMap((s) => Object.values(s.byCode).map((units) => units.other).filter(Boolean));
+  const warning = taxMismatch > 0
+    ? 'Có ' + formatValue(taxMismatch) + ' chứng từ lệch VAT.'
+      + (vatDelta == null ? '' : ' Tổng chênh lệch so với VAT đầu chứng từ là ' + signed(vatDelta) + ' đồng.')
+      + ' Báo cáo cộng VAT theo từng dòng.'
+    : '';
+  const notes = [];
+  if (others.length) notes.push('Tổng trước VAT có ' + formatValue(pull(others, 0)) + ' đồng thu nhập khác (TK 711).');
+  if (vatOnlyCount > 0) notes.push('Trong phạm vi báo cáo, ' + formatValue(vatOnlyCount) + ' chứng từ có tiền trước VAT bằng 0'
+    + (vatOnly == null ? ' và phát sinh VAT.' : ', tổng VAT ' + signed(vatOnly) + ' đồng.'));
+  return {warning, notes};
 }
 
 export function selectReport(snapshot, period, mode) {
@@ -50,6 +81,8 @@ export function selectReport(snapshot, period, mode) {
     unknownQty: goods.length ? summary(goods, (g) => g.tonBreakdown?.unknownQty) : null,
     hasUnits: goods.some((g) => g.tonByUnit),
     missing: summary(audit, (a) => a.goods['']?.net ?? 0),
+    missingLines: summary(audit, (a) => a.goods['']?.lines ?? 0),
+    revenueNotes: revenueNotes(stats),
   };
 }
 
@@ -61,9 +94,11 @@ function amountRows(ctx, monthly, combined) {
   const { report, months, stats, mode, changes, net, vat } = ctx;
   const adjusted = changes.length > 0;
   function line(name, amount, tax, edits) {
+    // No source rows and no adjustment: keep this distinct from a real zero.
+    if (amount == null && tax == null && !edits.length) return [name, ...Array(adjusted ? 6 : 3).fill(null)];
     const change = pull(edits, 'net'), taxChange = pull(edits, 'vat');
-    return [name, amount, tax, ...(adjusted ? [change, taxChange, amount + change] : []),
-      amount + change + tax + taxChange];
+    const finalNet = (amount ?? 0) + change, finalVat = (tax ?? 0) + taxChange;
+    return [name, amount, tax, ...(adjusted ? [change, taxChange, finalNet] : []), finalNet + finalVat];
   }
   let rows;
   if (monthly) {
@@ -80,8 +115,7 @@ function amountRows(ctx, monthly, combined) {
       const code = codes[0];
       const name = codes.length > 1 ? '001 + 002 · Container và bốc xếp'
         : code === '?' ? 'Chưa xác định' : code + ' · ' + report.labels[code];
-      return line(name, summary(pieces, (r) => r[0]), summary(pieces, (r) => r[1]),
-        changes.filter((a) => codes.includes(a.category)));
+      return line(name, ...sourceAmounts(pieces), changes.filter((a) => codes.includes(a.category)));
     });
   }
   const note = adjusted ? 'Hai cột cuối đã tính các khoản điều chỉnh được duyệt. Số gốc của Bravo giữ nguyên.'
@@ -100,14 +134,52 @@ function groupGoods(audit) {
   return [...groups.entries()];
 }
 
-function goodsTable({audit, lines, net, vat, missing}) {
+function goodsTable({audit, lines, net, vat, missing, missingLines}) {
   const rows = groupGoods(audit).map(([key, grouped]) => {
     const n = pull(grouped, 'net'), v = pull(grouped, 'vat');
-    return [key || 'Chưa xác định mặt hàng', pull(grouped, 'lines'), n, v, n + v, known(grouped,(g) => g.tonQty)];
+    return [key || 'Chưa xác định mặt hàng', pull(grouped, 'lines'), n, v, gross(n, v), known(grouped,(g) => g.tonQty)];
   }).sort(byValue(2));
   return table(['Nhóm mặt hàng Bravo','Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'], rows,
-    'Số gốc theo danh mục Bravo. Còn ' + formatValue(missing) + ' đồng trước VAT chưa gắn nhóm. Tấn dịch vụ có thể lặp qua nhiều dịch vụ của một lô hàng.',
-    ['Tổng cộng', lines, net, vat, net+vat, known(rows,(r) => r[5])]);
+    'Số gốc theo danh mục Bravo. ' + (missingLines
+      ? formatValue(missingLines) + ' dòng chưa gắn mặt hàng, tổng trước VAT ' + formatValue(missing) + ' đồng. ' : '')
+      + 'Tấn dịch vụ có thể lặp qua nhiều dịch vụ của một lô hàng.',
+    ['Tổng cộng', lines, net, vat, gross(net, vat), known(rows,(r) => r[5])]);
+}
+
+function statusTable({stats, months}) {
+  const groups = new Map();
+  for (const item of stats) {
+    // Older snapshots carry only the month total. Keep it separate from unknown source codes.
+    const entries = Object.entries(item.invoiceStatuses ?? {});
+    if (!entries.length && item.docs) entries.push([null, item]);
+    for (const [code, values] of entries) {
+      if (!groups.has(code)) groups.set(code, []);
+      groups.get(code).push(values);
+    }
+  }
+  function line(label, entries) {
+    const net = pull(entries, 'net'), vat = pull(entries, 'vat');
+    return [label, pull(entries, 'docs'), pull(entries, 'missingNumbers'), pull(entries, 'lines'), net, vat, gross(net, vat)];
+  }
+  const rank = (code) => code != null && /^\d+$/.test(code) ? Number(code) : Number.MAX_SAFE_INTEGER;
+  const codes = [...groups.keys()].sort((a,b) => rank(a) - rank(b));
+  const rows = codes.map((code) => {
+    const label = code == null ? 'Chưa có dữ liệu trạng thái'
+      : code + ' · ' + (Object.hasOwn(invoiceLabels, code) ? invoiceLabels[code] : 'Chưa xác định');
+    return line(label, groups.get(code));
+  });
+  const issued = months.flatMap((m) => Object.values(m.issued.invoiceStatuses ?? {}));
+  const missing = pull(issued, 'missingNumbers'), matches = pull(issued, 'matchingReferences');
+  let note = 'Bravo xác định trạng thái phát hành theo mã trạng thái, kể cả khi ô số hóa đơn điện tử (HĐĐT) còn trống.';
+  if (groups.has(null)) {
+    note += ' Một số tháng chưa lưu chi tiết trạng thái. Chưa xác định được tổng số chứng từ trống số HĐĐT.';
+  } else if (missing > 0 && matches != null) {
+    note += ' Trong ' + formatValue(missing) + ' chứng từ đã phát hành trống số HĐĐT, '
+      + formatValue(matches) + ' có số chứng từ trùng số đính kèm.';
+    if (matches < missing) note += ' Cần kiểm tra thêm ' + formatValue(missing - matches) + ' chứng từ còn lại.';
+  }
+  return table(['Trạng thái hóa đơn','Số chứng từ','Trống số HĐĐT','Số dòng','Trước VAT','VAT','Sau VAT'],
+    rows, note, line('Tổng cộng', [...groups.values()].flat()));
 }
 
 const tonNote = 'Tấn dịch vụ có thể lặp trên một lô hàng. Không dùng tổng này làm sản lượng thông qua.';
@@ -134,7 +206,7 @@ function invoiceTons({audit, months}, monthly) {
   const notes = [tonNote];
   if (columns.length) {
     notes.push('Nhóm 002 cần xác minh có một dòng bốc xếp qua cầu phù hợp cho cùng chứng từ và mặt hàng. Chưa tách được khi có nhiều dòng phù hợp hoặc chưa rõ xí nghiệp.',
-      'Dòng thiếu số lượng được đếm riêng, không quy đổi thành tấn.');
+      'Cột “Thiếu mặt hàng” đã loại các dòng thuộc cột điều chỉnh. Dòng thiếu số lượng được đếm riêng, không quy đổi thành tấn.');
     if (all.some((g) => !g.tonBreakdown)) notes.push('Một số tháng thiếu phân loại. Các tổng chưa đủ căn cứ được để trống.');
   } else if (all.length) notes.push('Bản dữ liệu cũ thiếu phân loại. Cần cập nhật từ Bravo để xem chi tiết.');
   return table([monthly ? 'Tháng' : 'Mặt hàng Bravo','Tấn dịch vụ', ...columns.map(([, title]) => title)], rows,
@@ -161,21 +233,25 @@ function unitTable({stats, net, vat}) {
   const rows = Object.entries(sites).map(([key,label]) => {
     const keys = key === 'cl' ? ['cl','c5'] : [key];
     const parts = stats.flatMap((s) => Object.values(s.byCode).flatMap((units) => keys.map((k) => units[k]).filter(Boolean)));
-    const n = summary(parts,(r) => r[0]), v = summary(parts,(r) => r[1]);
-    return [label, n, v, n+v];
+    const [n,v] = sourceAmounts(parts);
+    return [label, n, v, gross(n, v)];
   });
   return table(['Đơn vị','Bravo trước VAT','VAT gốc','Tổng sau VAT'], rows,
     'Số gốc theo tài khoản Bravo. Cửa Lò bao gồm Bến số 5. Thu nhập khác chưa phân bổ cho từng đơn vị.',
-    ['Tổng cộng', net, vat, net+vat]);
+    ['Tổng cộng', net, vat, gross(net, vat)]);
 }
 
 export function businessTable(ctx, view, combined = false) {
   if (view === 'invoiceTons' || view === 'monthlyTons') return invoiceTons(ctx, view === 'monthlyTons');
   if (view === 'unitTons') return unitTons(ctx);
-  if (view === 'goods') return goodsTable(ctx);
-  if (view === 'items' || view === 'months') return amountRows(ctx, view === 'months', combined);
-  if (view === 'units') return unitTable(ctx);
-  throw new Error('Bảng báo cáo Kinh doanh không tồn tại.');
+  let model;
+  if (view === 'goods') model = goodsTable(ctx);
+  else if (view === 'items' || view === 'months') model = amountRows(ctx, view === 'months', combined);
+  else if (view === 'units') model = unitTable(ctx);
+  else if (view === 'statuses') model = statusTable(ctx);
+  else throw new Error('Bảng báo cáo Kinh doanh không tồn tại.');
+  model.note = [model.note, ...ctx.revenueNotes.notes].join(' ');
+  return {...model, warning: ctx.revenueNotes.warning};
 }
 
 export function workbookPath({mode, period, report}) {
@@ -191,6 +267,7 @@ export function businessCsv(model, meta) {
     if (/^\s*[=+\-@]/.test(text)) text = "'" + text;
     return '"' + text.replaceAll('"','""') + '"';
   };
-  const rows = [meta, model.headers, ...model.rows, ...(model.total ? [model.total] : []), [model.note]];
+  const rows = [meta, model.headers, ...model.rows, ...(model.total ? [model.total] : []),
+    ...(model.warning ? [[model.warning]] : []), [model.note]];
   return '\uFEFF' + rows.map((r) => r.map(cell).join(';')).join('\r\n');
 }

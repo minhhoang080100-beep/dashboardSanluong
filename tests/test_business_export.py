@@ -114,6 +114,56 @@ def test_formula_like_names_and_older_records_are_safe(report):
         assert all(c.data_type not in {"f", "e"} for row in sheet for c in row)
 
 
+def _alerts(sheet):
+    return [c.value for c in sheet["A"] if c.fill.fgColor.rgb.endswith("FFF2D8")]
+
+
+def test_monthly_vat_and_status_notes_never_create_amount_rows(report):
+    before = workbook(report)
+    report["months"][0]["posted"].update(
+        taxMismatch=2, vatDelta=-1046, vatOnlyCount=1, vatOnly=125,
+        invoiceStatuses={"0": dict(docs=1, lines=2, net=3708, vat=297, missingNumbers=1, matchingReferences=0),
+                         "1": dict(docs=2, lines=3, net=2456, vat=197, missingNumbers=2, matchingReferences=1)})
+    book = workbook(report)
+    assert book.sheetnames == before.sheetnames
+    first = book["T01.2028"]
+    assert list(first.values)[:before[first.title].max_row] == list(before[first.title].values)
+    assert all(v is None for row in list(first.values)[before[first.title].max_row:] for v in row[1:])
+    notes = _alerts(first)
+    assert len(notes) == 4
+    assert "2 chứng từ lệch VAT" in notes[0] and "-1.046 đồng" in notes[0]
+    assert "VAT theo dòng" in notes[0] and "trừ VAT đầu chứng từ" in notes[0]
+    assert "125 đồng" in notes[1] and "trước VAT bằng 0" in notes[1]
+    assert "1 chứng từ chưa phát hành" in notes[2] and "3.708 đồng" in notes[2]
+    assert "2 chứng từ đã phát hành trống số hóa đơn" in notes[3] and "Cần kiểm tra thêm 1" in notes[3]
+    assert not _alerts(book["T02.2028"])
+    assert list(book["T02.2028"].values) == list(before["T02.2028"].values)
+
+
+def test_vat_difference_unknown_zero_and_missing_invoice_number_on_issued(report):
+    report["months"][0]["issued"].update(
+        taxMismatch=1, invoiceStatuses={"1": dict(docs=1, lines=1, net=3210, vat=256,
+                                                 missingNumbers=1, matchingReferences=1)})
+    report["months"][1]["issued"].update(taxMismatch=2, vatDelta=0, vatOnlyCount=0, vatOnly=0)
+    book = workbook(report, mode="issued")
+    first, second = _alerts(book["T01.2028"]), _alerts(book["T02.2028"])
+    assert len(first) == 2 and "Chưa có số chênh lệch" in first[0]
+    assert "trống số hóa đơn" in first[1] and "Cần kiểm tra thêm" not in first[1]
+    assert len(second) == 1 and "bằng 0 đồng" in second[0]
+
+
+def test_quantities_flag_repeats_and_missing_without_removing_lines(report):
+    report["months"][1]["posted"]["repeatTons"] = 2
+    book = workbook(report, month=2)
+    sheet = book["SL 02"]
+    notes = _alerts(sheet)
+    assert len(notes) == 1 and "3 dòng thiếu số lượng" in notes[0]
+    assert "2 chứng từ lặp số tấn" in notes[0]
+    assert any("Ô trống" in str(cell.value) and "Số 0" in str(cell.value) for cell in sheet["A"])
+    assert sheet["E6"].value == 2.124 and sheet["H6"].value == 14.469
+    assert not _alerts(workbook(report, mode="issued")["SL 01"])
+
+
 @pytest.mark.parametrize("mode,month", [("posted", -1), ("issued", 3), ("posted", 13),
                                          ("bad", 1), ("posted", True)])
 def test_invalid_or_unavailable_selection_is_not_substituted(report, mode, month):

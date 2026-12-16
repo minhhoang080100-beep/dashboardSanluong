@@ -38,7 +38,11 @@ def _bravo_stats(stats):
         by_code[code] = parts
     fields = ("docs", "lines", "net", "vat", "tonQty", "unknown", "unmapped", "adjustments",
               "nonzero", "mapped", "repeatTons", "repeatCont", "taxMismatch")
-    return {k: stats[k] for k in fields} | {"byCode": by_code, "audit": {"goods": stats["audit"]["goods"]}}
+    result = {k: stats[k] for k in fields} | {"byCode": by_code, "audit": {"goods": stats["audit"]["goods"]}}
+    if "invoiceStatuses" in stats:
+        result.update(invoiceStatuses=stats["invoiceStatuses"], vatDelta=stats["vatDelta"],
+                      vatOnly=stats["audit"]["vatOnly"], vatOnlyCount=stats["audit"]["vatOnlyCount"])
+    return result
 
 
 def _aggregate(year, as_of, months, labels):
@@ -98,6 +102,11 @@ def _candidate(base, now):
     return payload
 
 
+def _has_statuses(data):
+    return data.get("source") == "bravo" and all(
+        "invoiceStatuses" in row["posted"] for row in data["months"])
+
+
 def refresh_if_due(base):
     """Return a complete aggregate or the previous one and a safe failure status."""
     value = os.getenv("DASHBOARD_BRAVO_REFRESH_MINUTES", "").strip()
@@ -111,7 +120,7 @@ def refresh_if_due(base):
             raise ValueError("Cấu hình cập nhật không đúng.")
         if base and base["year"] > now.year:
             return base, "failed"
-        if base and base.get("source") == "bravo" and base["year"] == now.year:
+        if base and base["year"] == now.year and _has_statuses(base):
             last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
             if last <= now < last + timedelta(minutes=interval):
                 return base, "current"
@@ -130,9 +139,9 @@ def refresh_if_due(base):
             latest = _existing()
             if latest != current:
                 return latest or base, "reloaded" if latest else "failed"
-            # Preserve the last file when converting a legacy installation or
-            # rolling into a new year. Never overwrite an existing archive.
-            if current and (current.get("source") != "bravo" or current["year"] != now.year):
+            # Preserve the pre-migration snapshot for rollback and the last
+            # snapshot of the previous year. Never overwrite an existing archive.
+            if current and (not _has_statuses(current) or current["year"] != now.year):
                 archive = path.with_name(f"{path.stem}.{current['year']}.{current['report_id']}.json")
                 if not archive.exists() and not archive.is_symlink():
                     save(archive, path.read_text(encoding="utf-8-sig"))

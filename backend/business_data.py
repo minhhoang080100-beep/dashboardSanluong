@@ -11,6 +11,11 @@ import os
 from pathlib import Path
 import re
 
+if __package__:
+    from .bravo.model import PUBLISHED
+else:
+    from bravo.model import PUBLISHED
+
 
 DEFAULT_PATH = Path(__file__).resolve().parent / ".data" / "business-report.json"
 TIME_FORMAT = "%H:%M ngày %d/%m/%Y"
@@ -144,11 +149,40 @@ def _goods(stats):
         _check(stats[key] == sum(g[key] for g in audit["goods"].values()))
 
 
+def _invoice_diagnostics(stats, native):
+    _integer(stats["vatDelta"])
+    _check(stats["taxMismatch"] or not stats["vatDelta"])
+    if native:
+        _integer(stats["vatOnlyCount"], 0)
+        _integer(stats["vatOnly"])
+        _check(stats["vatOnlyCount"] <= stats["docs"])
+        _check(stats["vatOnlyCount"] or not stats["vatOnly"])
+    groups = stats["invoiceStatuses"]
+    _check(isinstance(groups, dict))
+    for code, group in groups.items():
+        _check(re.fullmatch(r"0|[1-9][0-9]{0,3}|\?", code))
+        _fields(group, "docs lines net vat missingNumbers matchingReferences")
+        _integer(group["docs"], 1)
+        _integer(group["lines"], 1)
+        _integer(group["net"])
+        _integer(group["vat"])
+        _integer(group["missingNumbers"], 0)
+        _integer(group["matchingReferences"], 0)
+        _check(group["matchingReferences"] <= group["missingNumbers"] <= group["docs"] <= group["lines"])
+    for key in ("docs", "lines", "net", "vat"):
+        _check(sum(group[key] for group in groups.values()) == stats[key])
+    _check(sum(groups.get(k, {}).get("docs", 0) for k in ("3", "6")) == stats["adjustments"])
+
+
 def _stats(stats, codes, *, native=False):
     counts = "docs lines unknown unmapped adjustments nonzero mapped repeatTons repeatCont taxMismatch"
     if not native:
         counts += " candidates"
-    _fields(stats, f"{counts} net vat tonQty byCode audit" + ("" if native else " candidateNet"))
+    required = f"{counts} net vat tonQty byCode audit" + ("" if native else " candidateNet")
+    # Snapshots written before the status breakdown remain readable on refresh failure.
+    diagnostics = "invoiceStatuses vatDelta" + (" vatOnly vatOnlyCount" if native else "")
+    detailed = isinstance(stats, dict) and not stats.keys().isdisjoint(diagnostics.split())
+    _fields(stats, required + (" " + diagnostics if detailed else ""))
     for key in counts.split():
         _integer(stats[key], 0)
     for key in (("net", "vat") if native else ("net", "vat", "candidateNet")):
@@ -159,6 +193,8 @@ def _stats(stats, codes, *, native=False):
            <= stats["docs"])
     _check(stats["tonQty"] is not None)
     _quantity(stats["tonQty"])
+    if detailed:
+        _invoice_diagnostics(stats, native)
     net = vat = c5 = 0
     for code, units in stats["byCode"].items():
         _check(code in codes or code == "?")
@@ -245,6 +281,12 @@ def parse_report(payload: bytes) -> dict:
         provisional = report.get("provisional", [])
         _check(isinstance(provisional, list) and len(months) + len(provisional) <= 12)
         for number, month in enumerate(months + provisional, 1):
+            posted = month.get("posted", {}).get("invoiceStatuses")
+            issued = month.get("issued", {}).get("invoiceStatuses")
+            if posted is not None or issued is not None:
+                _check(isinstance(posted, dict) and issued == {
+                    str(k): posted[str(k)] for k in PUBLISHED if str(k) in posted
+                })
             if native:
                 _fields(month, "month posted issued")
                 _integer(month["month"])

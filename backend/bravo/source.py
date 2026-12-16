@@ -15,6 +15,9 @@ SALES_SQL = """
 WITH hdr AS (
     SELECT h.Id, h.BranchCode, h.Stt, h.DocCode, h.DocDate, h.EInvoiceStatus,
            h.GrossWeight, h.EInvoiceNo,
+           CASE WHEN TRY_CONVERT(bigint, h.DocNo) > 0
+                     AND TRY_CONVERT(bigint, h.DocNo) = TRY_CONVERT(bigint, h.AtchDocNo)
+                THEN 1 ELSE 0 END AS matching_reference,
            h.TotalAmount, h.TotalAmount0, h.TotalAmount3,
            COUNT_BIG(*) OVER (PARTITION BY h.BranchCode,h.DocCode,h.Stt) AS copies
     FROM dbo.B30AccDocSales AS h
@@ -24,6 +27,7 @@ WITH hdr AS (
 )
 SELECT h.Id AS doc, h.copies, h.DocDate AS booked, h.EInvoiceStatus AS invoice_status,
        h.GrossWeight AS gross_weight, h.EInvoiceNo AS invoice_number,
+       h.matching_reference,
        h.TotalAmount AS gross, h.TotalAmount0 AS subtotal, h.TotalAmount3 AS vat,
        d.Id AS line, d.CreditAccount2 AS account, e.Code AS category,
        d.Amount2 AS amount, d.Amount3 AS tax, d.ItemId AS service, service.Name AS service_name,

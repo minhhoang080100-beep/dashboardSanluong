@@ -130,6 +130,24 @@ def test_views(client, first, second, viewer, channel, output):
         with page.expect_download() as event:
             page.get_by_role("button", name="Xuất CSV").click()
         assert str(net) in event.value.path().read_text(encoding="utf-8-sig")
+        page.get_by_role("button", name="Theo trạng thái", exact=True).click()
+        expect(page.locator(".biz-caption h2")).to_contain_text("Theo trạng thái")
+        expect(page.locator(".biz-note")).to_contain_text("số hóa đơn điện tử")
+        issued_groups = [v for m in report["months"] for v in m["issued"].get("invoiceStatuses", {}).values()]
+        missing = sum(v["missingNumbers"] for v in issued_groups)
+        matched = sum(v["matchingReferences"] for v in issued_groups)
+        if missing > matched:
+            count = f"{missing - matched:,}".replace(",", ".")
+            expect(page.locator(".biz-note")).to_contain_text(f"Cần kiểm tra thêm {count} chứng từ")
+        page.locator(".biz-caption").evaluate("el => el.scrollIntoView({block:'start', behavior:'instant'})")
+        snapshot(page, "trang-thai-hoa-don")
+        if any(m["posted"]["taxMismatch"] for m in report["months"]):
+            expect(page.locator(".biz-warning")).to_contain_text("chứng từ lệch VAT")
+        with page.expect_download() as event:
+            page.get_by_role("button", name="Xuất CSV").click()
+        status_csv = event.value.path().read_text(encoding="utf-8-sig")
+        assert "Trống số HĐĐT" in status_csv and "số hóa đơn điện tử" in status_csv
+        assert str(net) in status_csv
         invoice_status.select_option("issued")
         expected = sum(m["issued"]["net"] for m in report["months"])
         expect(page.locator(".biz-metric strong").first).to_have_text(f"{expected:,}".replace(",", "."))
@@ -139,6 +157,9 @@ def test_views(client, first, second, viewer, channel, output):
             invoice_status.select_option(mode)
             expected = f"{latest[mode]['net']:,}".replace(",", ".")
             expect(page.locator(".biz-metric strong").first).to_have_text(expected)
+            if latest[mode]["docs"]:
+                expect(page.locator(".biz-scroll tfoot td").nth(3)).to_have_text(expected)
+            expect(page.locator(".biz-warning")).to_have_count(int(latest[mode]["taxMismatch"] > 0))
             if mode == "issued":
                 workbook(page, latest["month"], mode)
         page.locator(".biz-switch").get_by_role("button", name="Sản lượng", exact=True).click()

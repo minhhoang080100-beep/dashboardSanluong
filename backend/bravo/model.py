@@ -4,12 +4,16 @@ from decimal import Decimal
 from itertools import groupby
 from operator import attrgetter
 
+from .tonnage import normalize_unit
+
 
 ACCOUNTS = {
     "51131": "cl", "51181": "cl", "51132": "bt", "51133": "vp",
     "7111": "other", "71181": "other", "71182": "other",
 }
-PUBLISHED = {1, 2, 3, 6, 7, 8}
+# B10_CangNgheTinh.dbo.B00EInvoiceStatus, EInvoiceStatusKey (not Id).
+# IsActive=1, IsPublished=1, IsCancelled=0. An invoice number is not a status.
+PUBLISHED = frozenset({1, 2, 3, 6, 7, 8})
 _header_values = attrgetter("copies", "booked", "invoice_status", "gross", "subtotal", "vat")
 CATEGORIES = {
     "001": "Dịch vụ hàng container", "002": "Bốc xếp",
@@ -17,6 +21,10 @@ CATEGORIES = {
     "007": "Cho thuê phương tiện, thiết bị", "008": "Dịch vụ văn phòng",
     "009": "Dịch vụ ngoài bốc xếp", "010": "Dịch vụ hàng hải", "012": "Dịch vụ khác",
 }
+
+
+def is_published(status):
+    return type(status) is int and status in PUBLISHED
 
 
 def dong(value):
@@ -28,13 +36,27 @@ def dong(value):
 def empty_result():
     return dict(net=0, vat=0, docs=0, lines=0, unknown=0, unmapped=0, adjustments=0,
                 nonzero=0, mapped=0, tonQty=0, repeatTons=0, repeatCont=0,
-                candidates=0, candidateNet=0, byCode={}, taxMismatch=0)
+                candidates=0, candidateNet=0, byCode={}, taxMismatch=0, vatDelta=0,
+                invoiceStatuses={})
 
 
-def _accumulate(stats, lines, is_candidate, tax_mismatch):
+def _accumulate(stats, lines, is_candidate, tax_delta):
+    header = lines[0]
     stats["docs"] += 1
-    stats["taxMismatch"] += int(tax_mismatch)
-    stats["adjustments"] += int(lines[0].invoice_status in (3, 6))
+    stats["taxMismatch"] += int(tax_delta != 0)
+    stats["vatDelta"] += tax_delta
+    stats["adjustments"] += int(header.invoice_status in (3, 6))
+    # Keep new numeric codes distinct. Unknown codes are never inferred as published.
+    code = header.invoice_status
+    key = str(code) if type(code) is int and 0 <= code <= 9999 else "?"
+    status = stats["invoiceStatuses"].setdefault(key, dict(
+        docs=0, lines=0, net=0, vat=0, missingNumbers=0, matchingReferences=0))
+    status["docs"] += 1
+    number = getattr(header, "invoice_number", None)
+    if number is None or not str(number).strip():
+        status["missingNumbers"] += 1
+        # A matching attachment is evidence for review, never a replacement invoice number.
+        status["matchingReferences"] += int(getattr(header, "matching_reference", 0) == 1)
     stats["candidates"] += int(is_candidate)
     repeats = defaultdict(set)
     tonnage = Decimal(0)
@@ -52,12 +74,15 @@ def _accumulate(stats, lines, is_candidate, tax_mismatch):
         stats["lines"] += 1
         stats["net"] += amount
         stats["vat"] += tax
+        status["lines"] += 1
+        status["net"] += amount
+        status["vat"] += tax
         if is_candidate:
             stats["candidateNet"] += amount
         if amount:
             stats["nonzero"] += 1
             stats["mapped"] += int(row.commodity is not None)
-        uom = (row.uom or "").strip().casefold()
+        uom = normalize_unit(row.uom)
         if uom == "tấn" and row.qty is not None:
             tonnage += row.qty
         if (uom == "tấn" or uom.startswith("cont")) and amount and row.qty and row.qty > 0:
@@ -80,7 +105,8 @@ def _month(rows, diagnostic):
         header = group[0]
         if sum(dong(r.amount) for r in group) != dong(header.subtotal):
             raise ValueError("Thành tiền các dòng không khớp với đầu chứng từ.")
-        discrepancy = sum(dong(r.tax) for r in group) != dong(header.vat)
+        # Compare like with like at full document scope. Only then select revenue accounts.
+        discrepancy = sum(dong(r.tax) for r in group) - dong(header.vat)
         included = []
         for r in group:
             account = (r.account or "").strip()
@@ -95,7 +121,7 @@ def _month(rows, diagnostic):
                      and len(group) == len(included)
                      and all(ACCOUNTS[r.account.strip()] == "cl" for r in included))
         _accumulate(posted, included, candidate, discrepancy)
-        if header.invoice_status in PUBLISHED:
+        if is_published(header.invoice_status):
             _accumulate(issued, included, candidate, discrepancy)
     for stats in (posted, issued):
         stats["tonQty"] = float(stats["tonQty"])
@@ -120,7 +146,9 @@ def _group_rows(rows, year, first, last):
             raise ValueError("Kỳ chứng từ nằm ngoài phạm vi đối chiếu.")
         header = _header_values(row)
         for r in group:
-            if _header_values(r) != header:
+            if (_header_values(r) != header or
+                    getattr(r, "matching_reference", 0) != getattr(row, "matching_reference", 0) or
+                    getattr(r, "invoice_number", None) != getattr(row, "invoice_number", None)):
                 raise ValueError("Thông tin đầu chứng từ không nhất quán giữa các dòng chi tiết.")
             if r.line is None or r.line in lines:
                 raise ValueError("Thiếu hoặc trùng dòng chi tiết khi ghép chứng từ.")

@@ -9,6 +9,11 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.page import PageMargins
 
+if __package__:
+    from .bravo.model import PUBLISHED
+else:
+    from bravo.model import PUBLISHED
+
 
 MODES = {"posted": "Chứng từ đã hạch toán", "issued": "Hóa đơn đã phát hành"}
 UNITS = ("vp", "cl", "other", "bt")
@@ -21,10 +26,12 @@ FONTS = {
     "total": Font(name="Times New Roman", size=12, bold=True, color="233B50"),
     "detail": Font(name="Times New Roman", size=12, color="18232E"),
     "note": Font(name="Times New Roman", size=12, color="18232E", italic=True),
+    "attention": Font(name="Times New Roman", size=12, color="78430E", bold=True),
 }
 FILLS = {
     "header": PatternFill("solid", fgColor="E2EDF1"),
     "total": PatternFill("solid", fgColor="F0F5F6"),
+    "attention": PatternFill("solid", fgColor="FFF2D8"),
 }
 
 
@@ -82,9 +89,41 @@ def _row(sheet, row, code, label, amounts, *, total=False, counts=()):
         _write(sheet, row, col, count, align="right", fmt="#,##0", style=style)
 
 
-def _note(sheet, row, text):
-    sheet.row_dimensions[row].height = 22
-    _write(sheet, row, 1, text, span=12, style="note", align="left")
+def _note(sheet, row, text, *, attention=False):
+    sheet.row_dimensions[row].height = 22 * max(1, len(wrap(text, width=145)))
+    _write(sheet, row, 1, text, span=12, style="attention" if attention else "note", align="left")
+
+
+def _dong(amount):
+    return f"{amount:,}".replace(",", ".") + " đồng"
+
+
+def _revenue_notes(stats):
+    """Describe this month's source flags without adding numeric rows to the ledger."""
+    if stats.get("taxMismatch"):
+        difference = stats.get("vatDelta")
+        detail = (f"VAT các dòng trừ VAT đầu chứng từ bằng {_dong(difference)}."
+                  if difference is not None else "Chưa có số chênh lệch.")
+        yield f"Tháng này có {stats['taxMismatch']} chứng từ lệch VAT. {detail} Báo cáo sử dụng VAT theo dòng."
+    if stats.get("vatOnlyCount"):
+        tax = stats.get("vatOnly")
+        amount = _dong(tax) if tax is not None else "thuế của các chứng từ này"
+        yield (f"Trong phạm vi báo cáo tháng này, {stats['vatOnlyCount']} chứng từ chỉ phát sinh VAT (tiền trước VAT bằng 0). "
+               f"Tổng thuế đã gồm {amount}.")
+    statuses = stats.get("invoiceStatuses") or {}
+    pending = statuses.get("0")
+    if pending and pending["docs"]:
+        yield (f"Tổng tháng đã gồm {pending['docs']} chứng từ chưa phát hành (mã 0), "
+               f"với {_dong(pending['net'])} trước VAT.")
+    issued = [statuses[str(k)] for k in PUBLISHED if str(k) in statuses]
+    missing = sum(group["missingNumbers"] for group in issued)
+    if missing:
+        matches = sum(group["matchingReferences"] for group in issued)
+        note = (f"Trong {missing} chứng từ đã phát hành trống số hóa đơn điện tử trên Bravo, "
+                f"{matches} có số chứng từ trùng số đính kèm.")
+        if matches < missing:
+            note += f" Cần kiểm tra thêm {missing - matches} chứng từ còn lại."
+        yield note
 
 
 def _revenue(periods):
@@ -123,6 +162,8 @@ def _revenue_sheet(book, report, mode, month, periods):
         values = _revenue_row(current, key) + _revenue_row(cumulative, key)
         _row(sheet, row, ("I", "*", "*")[row - 6] if row <= 8 else key, label, values, total=row <= 8)
     _note(sheet, 6 + len(rows), "Cửa Lò gồm Bến số 5. Cột Cộng đã gồm thu khác thuộc nhóm tài khoản 711 chưa phân bổ cho xí nghiệp.")
+    for row, text in enumerate(_revenue_notes(periods[-1]), 7 + len(rows)):
+        _note(sheet, row, text, attention=True)
 
 
 def _quantities(periods):
@@ -176,13 +217,22 @@ def _quantity_sheet(book, report, mode, month, periods):
         _write(sheet, 5, start, f"Tháng {month:02d}", style="header")
         _write(sheet, 5, start + 1, "Lũy kế", style="header")
     current, cumulative = _quantities(periods[-1:]), _quantities(periods)
+    current_total = _totals(current)
     _quantity_row(sheet, 6, "I", "Tổng tấn dịch vụ có số lượng",
-                  _totals(current), _totals(cumulative), total=True)
+                  current_total, _totals(cumulative), total=True)
     for number, name in enumerate(sorted(cumulative, key=lambda n: (not n, n.casefold())), 1):
         _quantity_row(sheet, 6 + number, number, name or "Chưa xác định mặt hàng",
                       current.get(name, {}), cumulative[name])
     _note(sheet, 7 + len(cumulative), "Một lô hàng có thể phát sinh nhiều dịch vụ. Không dùng tổng tấn dịch vụ làm sản lượng thông qua.")
     _note(sheet, 8 + len(cumulative), "Cột Cộng đã gồm phần khác và chưa phân bổ. Chỉ cộng các dòng có đơn vị tấn và có số lượng.")
+    _note(sheet, 9 + len(cumulative), "Ô trống biểu thị chưa có số liệu. Số 0 biểu thị giá trị đã ghi nhận hoặc tổng bằng 0.")
+    alerts = []
+    if current_total.get("missing"):
+        alerts.append(f"{current_total['missing']} dòng thiếu số lượng chưa tính vào tổng tấn.")
+    if periods[-1].get("repeatTons"):
+        alerts.append(f"{periods[-1]['repeatTons']} chứng từ lặp số tấn giữa các dịch vụ. Báo cáo giữ nguyên từng dòng.")
+    if alerts:
+        _note(sheet, 10 + len(cumulative), f"Trong tháng {month:02d}, " + " ".join(alerts), attention=True)
 
 
 def export_report(report, mode, month) -> bytes:
