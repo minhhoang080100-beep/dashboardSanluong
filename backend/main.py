@@ -12,6 +12,7 @@ if __package__:
     from .database import DatabaseUnavailable, get_db_connection, log_database_failure
     from .repository import VoyageNotFound, dashboard_repo, date_range
     from .control_api import router as control_router, require_user
+    from .business_api import router as business_router
     from .control_store import require_scope, require_admin
     from .integration import router as integration_router, get_reporting, report_scope
     from .reporting import ReportSnapshotNotFound
@@ -22,6 +23,7 @@ else:
     from database import DatabaseUnavailable, get_db_connection, log_database_failure
     from repository import VoyageNotFound, dashboard_repo, date_range
     from control_api import router as control_router, require_user
+    from business_api import router as business_router
     from control_store import require_scope, require_admin
     from integration import router as integration_router, get_reporting, report_scope
     from reporting import ReportSnapshotNotFound
@@ -46,6 +48,7 @@ app.add_middleware(
 )
 
 app.include_router(control_router)
+app.include_router(business_router)
 app.include_router(integration_router)
 app.include_router(corporate_router)
 app.include_router(corporate_inspector_router)

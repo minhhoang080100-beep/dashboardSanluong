@@ -13,6 +13,10 @@ import shutil
 LEGACY_COMMAND = 'CMD ["python", "-m", "corporate_api.service"]'
 API_COMMAND = ('CMD ["python", "-m", "uvicorn", "corporate_api.app:app", '
                '"--host", "0.0.0.0", "--port", "8000", "--no-access-log"]')
+DASHBOARD_ONLY = {
+    'COPY business_api.py business_data.py business_adjustments.py business_refresh.py business_files.py ./',
+    'COPY bravo ./bravo',
+}
 
 
 def prepare(backend: Path, output: Path):
@@ -24,6 +28,10 @@ def prepare(backend: Path, output: Path):
     dockerfile = (backend / 'Dockerfile').read_text(encoding='utf-8')
     if dockerfile.count(LEGACY_COMMAND) != 1:
         raise ValueError('Docker runtime command changed; review the API deployment command.')
+    # The standalone app starts corporate_api.app, without the dashboard's
+    # Bravo reader. Do not ship those modules or reference them during COPY.
+    dockerfile = ''.join(line for line in dockerfile.splitlines(keepends=True)
+                         if line.strip() not in DASHBOARD_ONLY)
     for line in dockerfile.splitlines():
         if line.startswith('COPY ') and line.endswith(' ./'):
             for name in line.split()[1:-1]:

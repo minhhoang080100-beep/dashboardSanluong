@@ -23,11 +23,12 @@ DESTINATIONS = (
 )
 
 
-def check_navigation(page):
+def check_navigation(page, *, business=False):
     nav = page.get_by_role("navigation", name="Điều hướng chính", exact=True)
     links = nav.get_by_role("link")
-    expect(links).to_have_count(len(DESTINATIONS))
-    for index, (view, label) in enumerate(DESTINATIONS):
+    destinations = DESTINATIONS + ((("business", "Kinh doanh"),) if business else ())
+    expect(links).to_have_count(len(destinations))
+    for index, (view, label) in enumerate(destinations):
         expect(links.nth(index)).to_have_attribute("href", f"#{view}")
         expect(links.nth(index)).to_have_accessible_name(label)
     expect(page.locator(".report-shortcuts")).to_have_count(0)
@@ -186,7 +187,7 @@ def main():
 
         page.route("**/api/reports/*/operations?*", inspect_day)
         page.goto(url)
-        nav = check_navigation(page)
+        nav = check_navigation(page, business=True)
         overview = nav.get_by_role("link", name="Tổng quan", exact=True)
         production = nav.get_by_role("link", name="Phân tích sản lượng", exact=True)
         plans = nav.get_by_role("link", name="Kế hoạch", exact=True)

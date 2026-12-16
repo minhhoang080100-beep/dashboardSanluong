@@ -1,5 +1,6 @@
 """Bearer-authenticated APIs for the dashboard's separate control database."""
 from functools import lru_cache
+import os
 from datetime import date
 from typing import Literal
 
@@ -166,17 +167,31 @@ class IssueBody(InputModel):
     note: str = Field(min_length=1, max_length=4000)
 
 
+def business_reader(user):
+    """Optional read access is tied to immutable user IDs in this control store."""
+    readers = {value.strip() for value in os.getenv("DASHBOARD_BUSINESS_READER_IDS", "").split(",")}
+    return (user.get("role") in {"manager", "viewer"}
+            and {"cua_lo", "ben_thuy"}.issubset(user.get("terminals", []))
+            and str(user["id"]) in readers)
+
+
+def _session(session):
+    if business_reader(session["user"]):
+        return {**session, "user": {**session["user"], "business_reader": True}}
+    return session
+
+
 @router.post("/auth/login")
 def login(body: LoginBody, request: Request, store: ControlStore = Depends(get_store)):
     # Do not trust client-controlled X-Forwarded-For here. Deployment proxy trust
     # is configured by the ASGI server; the username throttle also applies.
     client = request.client.host if request.client else "unknown"
-    return store.login(body.username, body.password.get_secret_value(), client)
+    return _session(store.login(body.username, body.password.get_secret_value(), client))
 
 
 @router.get("/auth/me")
 def me(user: dict = Depends(require_authenticated_user)):
-    return user
+    return {**user, "business_reader": True} if business_reader(user) else user
 
 
 @router.post("/auth/logout")
@@ -187,7 +202,7 @@ def logout(request: Request, user: dict = Depends(require_authenticated_user), s
 
 @router.post("/auth/password")
 def change_password(body: PasswordBody, request: Request, user: dict = Depends(require_authenticated_user), store: ControlStore = Depends(get_store)):
-    return store.change_password(_bearer(request), body.current_password.get_secret_value(), body.new_password.get_secret_value())
+    return _session(store.change_password(_bearer(request), body.current_password.get_secret_value(), body.new_password.get_secret_value()))
 
 
 @router.get("/users")

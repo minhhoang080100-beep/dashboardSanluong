@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Doanh thu theo khoản mục • Cảng Nghệ Tĩnh</title>
+<style>
+:root{--ink:#143245;--muted:#4f6873;--teal:#116458;--pale:#e3f2eb;--line:#dae5e1;--low:#9c4720;--high:#156682;--paper:#f9fcfa}
+*{box-sizing:border-box}
+body{margin:0;background:#edf3f0;color:var(--ink);font:15px/1.5 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1260px,94%);margin:0 auto;padding:24px 0 32px}
+button,select{cursor:pointer;font:inherit;color:inherit;border:1px solid var(--line);border-radius:11px;background:var(--paper);padding:9px 15px;min-height:42px;font-weight:600}
+button:hover,select:hover,button[aria-pressed=true]{background:var(--pale);color:var(--teal)}
+:focus-visible{outline:3px solid #277786;outline-offset:2px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,2.35vw,36px);letter-spacing:-.03em;line-height:1.22;margin:5px 0 6px}
+h2{font-size:19px;letter-spacing:-.02em}h3{font-size:16px}
+p,small,.sub,footer{font-size:13px;color:var(--muted)}small{display:block}
+svg{width:18px;height:18px;vertical-align:-4px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.flex,header,.filters,.heading,.legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.filters,.heading{justify-content:space-between}
+header{margin-bottom:23px}.eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.11em;font-weight:700;color:var(--teal)}
+.badge{display:inline-block;padding:4px 11px;border-radius:20px;font-size:12px;font-weight:600;color:#854315;background:#f9ecda}
+.filters{margin:0 0 18px}.filters label{font-size:14px;font-weight:600}.filters select{margin-left:7px}
+.group{display:flex;gap:3px;border-radius:13px;background:#e0eae6;padding:4px;box-shadow:inset 2px 2px 5px #cedcd7,inset -2px -2px 5px white}
+.group button{background:transparent;border:0;font-size:14px;min-height:38px;padding:7px 15px;border-radius:9px}
+.group button[aria-pressed=true]{color:var(--teal);background:#fff;box-shadow:0 2px 5px #18433722}
+.cards,.grid{display:grid;gap:18px;margin:0 0 20px}
+.cards{grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid{grid-template-columns:1fr 1.2fr}
+.panel,.metric{min-width:0;border:1px solid #fff;border-radius:20px;background:var(--paper);padding:20px 22px;box-shadow:5px 6px 15px #26483a10,-3px -4px 9px #fff9}
+.metric{padding:17px 19px}
+.metric strong{display:block;font-size:clamp(22px,2.05vw,30px);line-height:1.25;margin:6px 0 5px;letter-spacing:-.025em}
+.metric span{font-weight:600;font-size:14px}.primary{background:linear-gradient(120deg,#10483f,#176a5f);color:#fff;border-color:transparent}.primary small{color:#ddf6ee}
+.positive{color:var(--high)}.negative{color:var(--low)}
+.legend{font-size:12px;color:var(--muted);margin:7px 0 10px;gap:14px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}
+.up{background:#3588a2}.down{background:#c77340}
+#chart{display:grid;gap:2px}
+.bar{min-height:28px;display:grid;grid-template-columns:36px 1fr 122px;text-align:left;align-items:center;gap:8px;padding:3px 6px;border-radius:7px;border:0;font-size:13px;line-height:21px;font-weight:500}
+.bar b{text-align:right}.axis{position:relative;height:12px;background:linear-gradient(90deg,#e9efec 49.6%,#a9bbb5 49.6% 50.4%,#e9efec 50.4%);border-radius:5px}
+.axis i{height:100%;position:absolute;border-radius:4px}
+.reset{background:transparent;border:0;font-size:13px;color:var(--teal);padding:4px 8px;min-height:32px}
+.reset:disabled{color:var(--muted);cursor:default}
+.scroll{overflow:auto;max-width:100%;margin:10px 0 4px}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line);white-space:nowrap;font-weight:400}
+thead th{color:var(--muted);font-size:13px;font-weight:600;background:#edf4f1}
+th:first-child{text-align:left}tbody th{text-align:left;font-weight:500}
+tbody tr:hover{background:#eef7f3}tfoot th,tfoot td{font-weight:700;background:#e6f2ec}
+td:last-child{font-weight:600}
+#compare table{font-size:13px}#compare th,#compare td{padding:12px 6px}
+.note{padding:14px 16px;border-radius:13px;background:#e9f2ef;margin-top:14px;font-size:14px}
+.note p{margin-top:4px}.note b{color:var(--teal)}
+#chartHint{margin-top:11px}
+#details{margin-bottom:20px}
+#tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:15px}
+#tabs .group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#tabs button{font-size:14px;white-space:normal;line-height:1.25;padding:7px}
+#tabs h3{font-size:13px;margin:0 0 6px 4px;color:var(--muted)}
+.action{color:white;background:var(--teal);font-size:14px}
+.sheetHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-top:14px}
+#criteria{margin-top:12px;font-size:14px;color:var(--muted)}
+#criteria select{font-size:14px;max-width:100%}
+#trace{margin:0 0 20px;border:1px solid #dbdfce;background:#fcfcf6}
+#trace summary{color:#83471e}
+#trace td:last-child,#detailTable .explain{white-space:normal;text-align:left;max-width:430px}
+#trace summary span{margin-right:8px}
+#trace .scroll td{vertical-align:top}
+#trace th,#trace td{padding:8px}
+#trace .sub{margin:8px 0}
+#reviewFilter{margin-top:10px}
+#detailTable tbody tr th{max-width:260px;white-space:normal;overflow-wrap:anywhere}
+#detailTable .explain{white-space:normal;text-align:left;min-width:260px}
+#unitFilter{font-size:14px;margin:10px 0 0}#unit{margin-left:4px}
+#context{margin:15px 0 7px}#tableNote{margin-top:10px}
+details{border-radius:14px;background:#f5f9f7;padding:14px 18px;font-size:14px}
+summary{cursor:pointer;font-weight:600}details p,details ul{margin:7px 0}li{font-size:13px;color:var(--muted)}footer{padding:16px 3px}
+[hidden]{display:none!important}
+@media(max-width:1140px){.grid{grid-template-columns:1fr 1.25fr}.panel{padding:17px 14px}.metric{padding:14px 12px}.bar{grid-template-columns:34px 1fr 110px}.cards,.grid{gap:12px}}
+@media(max-width:1040px){.grid{grid-template-columns:1fr}.cards{grid-template-columns:1fr 1fr}.metric strong{font-size:26px}.metric{padding:17px}.bar{min-height:34px}.panel{padding:20px}}
+@media(max-width:640px){
+ main{width:93%;padding-top:17px}.cards{gap:9px}.metric{padding:13px 11px;border-radius:15px}.metric strong{font-size:clamp(15px,4.55vw,24px)}
+ .metric span,.metric small,small,.eyebrow{font-size:12px}.metric span{display:block;line-height:1.35}
+ header{margin-bottom:13px}.panel{padding:14px 12px;border-radius:16px}h2{font-size:17px}
+ .group{width:100%}.group button{flex:1;padding:7px 6px;font-size:13px;min-height:40px;white-space:nowrap}
+ .filters label,.filters select{flex:1}.filters label{display:flex;align-items:center}
+ .filters{margin-bottom:13px}.bar{min-height:36px;font-size:12px;grid-template-columns:29px 1fr 101px}
+ th,td{padding:10px;font-size:13px}.note{padding:12px}#context{font-size:15px}
+ .heading{gap:6px}#tabs{display:grid;grid-template-columns:1fr;gap:10px}
+ #tabs button{font-size:13px}#detailTable tbody tr th{max-width:none}
+ #detailTable .explain{min-width:0;display:block}#detailTable .explain:before{display:none}
+ #trace td:last-child{display:block}#trace td:last-child:before{display:none}
+ .scroll table,.scroll tbody,.scroll tfoot,.scroll tr,.scroll th,.scroll td{display:block}
+ .scroll thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .scroll tr{padding:0 0 6px;border:1px solid var(--line);border-radius:11px;margin-bottom:10px;overflow:hidden}
+ .scroll th,.scroll td{border:none;white-space:normal}
+ .scroll th{background:#edf4f1;padding:7px 10px;margin-bottom:4px;font-weight:600}
+ .scroll tr td,#compare tr td{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 10px}
+ .scroll tfoot tr{background:var(--pale)}.scroll td::before{content:attr(data-name);color:var(--muted);text-align:left;font-weight:400}
+ #unitFilter{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+}
+@media(max-width:355px){.cards{grid-template-columns:1fr}.metric strong{font-size:22px}.eyebrow{letter-spacing:.04em}}
+@media print{
+ @page{size:A4 landscape;margin:10mm}
+ body{background:white;color:#111;print-color-adjust:exact}main{width:100%;padding:0}
+ header{margin:0 0 10px}.filters,.reset,#tabs,.action,details,#print{display:none}
+ .cards{grid-template-columns:repeat(4,1fr)}.grid{grid-template-columns:1fr 1.3fr}.cards,.grid{gap:10px}
+ .metric,.panel{box-shadow:none;border:1px solid #ccc;padding:10px;break-inside:avoid}.metric strong{font-size:20px}
+ #details{break-inside:auto}tr{break-inside:avoid}#unitFilter,#criteria,#tabs,#reviewFilter{display:none}
+ #trace[open]{display:block;break-before:page}
+ .bar{min-height:22px;font-size:12px;padding:1px 4px}.scroll{overflow:visible}
+ th,td,#compare th,#compare td{padding:7px 5px;font-size:11px;white-space:normal}
+ h1{font-size:23px}#details{break-before:page}#context{margin:0}.note{margin-top:9px;padding:10px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div><div class="eyebrow">Cảng Nghệ Tĩnh &nbsp; / &nbsp; Phòng Kinh doanh</div>
+ <h1>Doanh thu theo khoản mục</h1>
+ <p id="timestamp"></p></div>
+ <div class="flex"><span class="badge">Bản thử nội bộ</span>
+ <button id="print"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1"/></svg> In báo cáo</button></div>
+</header>
+<div class="filters">
+ <label>Kỳ báo cáo <select id="period"></select></label>
+ <div class="group" role="group" aria-label="Phạm vi chứng từ" id="modes">
+ <button data-mode="posted" aria-pressed="true">Đã hạch toán</button><button data-mode="issued" aria-pressed="false">Chỉ đã phát hành</button>
+ </div>
+</div>
+<section class="cards" aria-label="Doanh thu trước VAT" aria-live="polite" id="metrics"></section>
+<div class="grid">
+ <section class="panel">
+  <div class="heading"><h2>Chênh trước VAT theo tháng</h2><button class="reset" id="reset">Xem cả kỳ</button></div>
+  <div class="legend"><span><i class="down"></i>Bravo thấp hơn</span><span><i class="up"></i>Bravo cao hơn</span><span>Đơn vị đồng</span></div>
+  <div id="chart" role="group" aria-label="Lọc báo cáo theo tháng"></div>
+  <p id="chartHint"></p>
+ </section>
+ <section class="panel">
+  <div class="heading"><h2>Đối chiếu với Excel</h2><span class="sub" id="range"></span></div>
+  <div id="compare"></div>
+  <div class="note" id="insight"></div>
+  <div class="note" id="scope"></div>
+ </section>
+</div>
+<details id="trace" hidden>
+ <summary><span>Phân tích chênh lệch</span><span id="traceCount"></span></summary>
+ <p class="sub">Các khoản dưới đây là giả thuyết cần xác nhận. Số còn lại bằng chênh gốc trừ các khoản đang kiểm tra. Mọi bảng khác vẫn dùng số gốc.</p>
+ <div id="traceTable"></div>
+ <p id="traceNote"></p>
+</details>
+<section class="panel" id="details">
+ <div id="tabs" role="group" aria-label="Bảng chi tiết">
+  <div><h3>Doanh thu</h3><div class="group">
+   <button data-tab="items">Khoản mục</button><button data-tab="months">Từng tháng</button>
+   <button data-tab="units">Đơn vị</button><button data-tab="tax">Thuế VAT</button>
+  </div></div>
+  <div><h3>Đối chiếu sổ nhập</h3><div class="group">
+   <button data-tab="ledger">Ba nguồn</button><button data-tab="quay">Bến số 5</button>
+   <button data-tab="shift">Khác khoản mục</button><button data-tab="issues">Dòng cần xem</button>
+  </div></div>
+  <div><h3>Mặt hàng và sản lượng</h3><div class="group">
+   <button data-tab="goods">Doanh thu Bravo</button><button data-tab="weights">Trọng lượng</button>
+   <button data-tab="tons">Thông qua</button><button data-tab="cargo">Mặt hàng Excel</button>
+  </div></div>
+ </div>
+ <div class="sheetHead"><h2 id="context"></h2>
+ <button class="action" id="csv"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> Xuất bảng CSV</button>
+ </div>
+ <label id="unitFilter">Lọc bảng theo đơn vị
+  <select id="unit"><option value="">Toàn công ty</option><option value="cl">Cửa Lò gồm Bến số 5</option>
+   <option value="bt">Bến Thủy</option><option value="vp">Văn phòng</option>
+  </select>
+ </label>
+ <label id="reviewFilter">Nhóm cần xem
+ <select id="issueChoice">
+  <option value="priority">Thiếu dữ liệu hoặc lệch tiền</option>
+  <option value="classification">Chưa tách riêng container</option>
+  <option value="all">Tất cả cảnh báo</option>
+ </select></label>
+ <div id="criteria"><label>So sánh
+ <select id="grouping">
+  <option value="source">Giữ riêng từng mã nguồn</option>
+  <option value="combined">Xem chung 001 và 002</option>
+ </select></label>
+ <p id="explanation"></p></div>
+ <div id="detailTable"></div><p id="tableNote"></p>
+</section>
+<details>
+ <summary>Phạm vi dữ liệu và các điểm cần kiểm tra</summary>
+ <p>Bravo dùng ngày chứng từ HD đã hạch toán, còn hiệu lực và không phải bản nháp. Chế độ đã phát hành lọc thêm trạng thái hóa đơn điện tử 1, 2, 3, 6, 7, 8. Cần kế toán xác nhận cách xử lý điều chỉnh, thay thế và kỳ ghi nhận.</p>
+ <p>Trước VAT và VAT lấy từ từng dòng Amount2 và Amount3. Sau VAT bằng tổng hai khoản này. Báo cáo Excel theo khoản mục được quy từ nghìn đồng sang đồng. Dấu chênh bằng Bravo trừ Excel. Ô trống chưa xác định hiển thị bằng dấu gạch ngang.</p>
+ <p>Phạm vi tài khoản gồm 51131, 51181, 51132, 51133, 7111, 71181 và 71182. Khoản mục theo mã chi phí, doanh thu của Bravo. Việc phân bổ lại giữa các dịch vụ cần Phòng Kinh doanh xác nhận.</p>
+ <p id="checks"></p><ul id="warnings"></ul>
+</details>
+<footer>Bản dữ liệu tĩnh dùng để đối chiếu nội bộ. Khi thay đổi dữ liệu nguồn, cần tạo lại báo cáo.</footer>
+<noscript>Vui lòng mở tệp trong trình duyệt có JavaScript.</noscript>
+</main>
+<script type="application/json" id="data">__BRAVO_REPORT__</script>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const {months,year,labels,asOf} = JSON.parse($('data').textContent)
+const number = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:3})
+const fmt = n => n == null ? '—' : number.format(n)
+const signed = n => (n > 0 ? '+' : '') + fmt(n)
+const tone = n => n < 0 ? 'negative' : n > 0 ? 'positive' : ''
+const pad = m => String(m).padStart(2,'0')
+const monthName = m => 'Tháng ' + pad(m.month)
+const allPeriod = 'Tháng 01 – ' + pad(months.at(-1).month) + '/' + year
+const hasDiagnostics = months.every(m => m.diag.month === m.month)
+const hasCargo = hasDiagnostics && months.every(m => m.diag.cargo?.length)
+const hasLedger = months.every(m=>m.ledger)
+let mode = 'posted', tab = 'items', download
+const scopeName = () => mode === 'posted' ? 'Đã hạch toán' : 'Chỉ đã phát hành'
+const netDiff = m => m[mode].net - m.ref.net
+const selected = () => months.filter(m => !$('period').value || m.month === Number($('period').value))
+const label = () => $('period').selectedOptions[0].text
+const sum = (rows, fn) => {
+  let total = 0
+  for (const row of rows) {
+    const x = fn(row)
+    if (!Number.isFinite(x)) return null
+    total += x
+  }
+  return Number(total.toFixed(3))
+}
+function node(tag, text, cls='') {
+  const el = document.createElement(tag)
+  if (text != null) el.textContent = text
+  if (cls) el.className = cls
+  return el
+}
+function note(id, title, text) {
+  $(id).replaceChildren(node('b',title),node('p',text))
+}
+function metric(title, main, detail, cls='') {
+  const card = node('div',null,'metric ' + cls)
+  card.append(node('span',title),node('strong',main),node('small',detail))
+  return card
+}
+function table(id, headers, rows, total, signedColumns=[], caption='') {
+  const wrapper = node('div',null,'scroll')
+  const grid = node('table')
+  grid.setAttribute('aria-label',caption)
+  const header = grid.createTHead().insertRow()
+  for (const title of headers) {
+    const cell=node('th',title)
+    cell.scope='col'
+    header.append(cell)
+  }
+  function insert(section, values) {
+    const row = section.insertRow()
+    values.forEach((n,i) => {
+      const diff = signedColumns.includes(i)
+      const text = typeof n === 'string' ? n : diff ? signed(n) : fmt(n)
+      const cell = node(i ? 'td' : 'th',text,diff ? tone(n) : '')
+      if (!i) cell.scope='row'
+      else cell.dataset.name=headers[i]
+      if (headers[i]==='Lý do kiểm tra') cell.className='explain'
+      row.append(cell)
+    })
+  }
+  const body = grid.createTBody()
+  rows.forEach(row => insert(body,row))
+  if (total) insert(grid.createTFoot(),total)
+  wrapper.append(grid)
+  $(id).replaceChildren(wrapper)
+  if (wrapper.scrollWidth > wrapper.clientWidth) {
+    wrapper.tabIndex=0
+    wrapper.setAttribute('aria-label',caption + ', cuộn ngang để xem đủ cột')
+  }
+}
+function chart() {
+  const max = Math.max(1,...months.map(m=>Math.abs(netDiff(m))))
+  const focused = document.activeElement?.dataset?.month
+  $('chart').replaceChildren()
+  for (const m of months) {
+    const value = netDiff(m)
+    const button = node('button',null,'bar')
+    button.dataset.month=m.month
+    button.setAttribute('aria-pressed',String($('period').value === String(m.month)))
+    button.setAttribute('aria-label',monthName(m) + ', chênh ' + signed(value) + ' đồng')
+    const axis = node('span',null,'axis')
+    const bar = node('i',null,value<0 ? 'down' : 'up')
+    bar.style[value<0 ? 'right':'left']='50%'
+    bar.style.width=50 * Math.abs(value) / max + '%'
+    if (value) bar.style.minWidth='2px'
+    axis.append(bar)
+    button.append(node('span','T'+pad(m.month)),axis,node('b',signed(value),tone(value)))
+    button.onclick=()=>{ $('period').value=$('period').value===String(m.month)?'':String(m.month); render() }
+    $('chart').append(button)
+    if (focused===String(m.month)) button.focus({preventScroll:true})
+  }
+  $('reset').disabled=!$('period').value
+  const largest=months.reduce((a,b)=>Math.abs(netDiff(a))>=Math.abs(netDiff(b))?a:b)
+  $('chartHint').textContent=netDiff(largest) ? monthName(largest) + ' có mức chênh lớn nhất. Chọn một tháng để xem chi tiết.' : 'Các tháng đều khớp trước VAT.'
+}
+function breakdown(rows,unit='') {
+  const keys = unit==='cl' ? ['cl','c5'] : [unit]
+  const codes=Object.keys(labels)
+  if (rows.some(m=>m[mode].unknown)) codes.push('?')
+  return codes.map(code => {
+    const fields = m => {
+      const values=m[mode].byCode[code] || {}
+      return unit ? keys.map(k=>values[k]).filter(Boolean) : Object.values(values)
+    }
+    const bravo = sum(rows,m=>sum(fields(m),v=>v[0]))
+    const vat = sum(rows,m=>sum(fields(m),v=>v[1]))
+    let excel=null
+    if (code!=='?') {
+      if (!unit) excel=sum(rows,m=>m.ref.items[code])
+      else {
+        const cells=rows.flatMap(m=>keys.map(k=>m.ref.matrix[code][k])).filter(x=>x!=null)
+        if (cells.length) excel=sum(cells,x=>x)
+      }
+    }
+    return [code==='?' ? 'Chưa xác định' : code+' · '+labels[code],bravo,excel,excel==null?null:bravo-excel,vat,bravo+vat]
+  })
+}
+function showEvidence(rows) {
+  const records=[]
+  const sums={net:0,vat:0}
+  for (const m of rows) {
+    for (const metric of ['net','vat']) {
+      const entries=(m[mode].audit.evidence || []).filter(e=>e.metric===metric)
+      const delta=m[mode][metric]-m.ref[metric]
+      const part=sum(entries,e=>e.amount)
+      sums[metric]+=delta-part
+      if (!entries.length) continue
+      const reasons=entries.map(e=>signed(e.amount)+' đ · '+e.label).join(' ')
+      records.push(['T'+pad(m.month)+(metric==='net'?' · Trước VAT':' · VAT'),delta,part,delta-part,reasons])
+    }
+  }
+  $('trace').hidden=!records.length
+  if (!records.length) return
+  $('traceCount').textContent='· '+records.length+' mục cần xác nhận'
+  table('traceTable',['Kỳ và chỉ tiêu','Chênh gốc','Đang kiểm tra','Còn lại nếu đúng','Căn cứ đối chiếu'],records,null,[1,2,3],'Giả thuyết về chênh lệch')
+  $('traceNote').textContent='Nếu các giả thuyết đều đúng, chênh lệch của kỳ đã chọn, gồm cả tháng không có gợi ý, còn '+signed(sums.net)+' đồng trước VAT và '+signed(sums.vat)+' đồng VAT. Các ô C, D, F thuộc trang doanh thu tháng tương ứng.'
+}
+function details(rows,items,bravo,excel,vat) {
+  const stat = key => sum(rows,m=>m[mode][key])
+  const audit = key => sum(rows,m=>m[mode].audit[key])
+  const offices={cl:'Cửa Lò',bt:'Bến Thủy',vp:'Văn phòng',c5:'Bến số 5'}
+  const diag = key => sum(rows,m=>m.diag[key])
+  let headers, data, total, title, hint, diffs=[]
+  $('unitFilter').hidden=!['items','ledger'].includes(tab)
+  $('reviewFilter').hidden=tab!=='issues'
+  $('criteria').hidden=tab!=='items'
+  if (tab==='items') {
+    const unit=$('unit').value
+    title='Doanh thu theo khoản mục · '+$('unit').selectedOptions[0].text
+    headers=['Khoản mục','Bravo trước VAT','Excel trước VAT','Chênh lệch','VAT Bravo','Bravo sau VAT']
+    data=unit ? breakdown(rows,unit) : items
+    const blank=rows.filter(m=>m.ref.matrix['001'].cl==null)
+    $('explanation').textContent=blank.length ? 'Excel để trống mã 001 của Cửa Lò trong tháng '+blank.map(m=>pad(m.month)).join(', ')+'. Xem chung hai mã để kiểm tra cách trình bày. Tổng doanh thu vẫn giữ nguyên.' : 'Mã 001 là dịch vụ hàng container, mã 002 là bốc xếp.'
+    if ($('grouping').value==='combined') {
+      const pair=data.slice(0,2)
+      const combined=i=>pair.every(r=>r[i]==null)?null:sum(pair,r=>r[i]??0)
+      const a=combined(1), b=combined(2)
+      data=[['001 + 002 · Container và bốc xếp',a,b,b==null?null:a-b,combined(4),combined(5)],...data.slice(2)]
+      title+=' · Gộp 001 và 002'
+    }
+    if (unit) {
+      bravo=sum(data,r=>r[1])
+      excel=sum(rows,m=>m.ref.units[unit]+(unit==='cl'?m.ref.units.c5:0))
+      vat=sum(data,r=>r[4])
+    }
+    total=['Tổng cộng',bravo,excel,bravo-excel,vat,bravo+vat]
+    diffs=[3]
+    hint='Đơn vị đồng. Mã Bravo được ghép với khoản mục tương ứng trên mẫu. Toàn công ty có '+fmt(stat('unknown'))+' dòng chưa xác định mã, trong đó '+fmt(stat('unmapped'))+' dòng có tiền trước VAT khác 0.'
+    if (unit) hint+=' Bộ lọc đơn vị chỉ áp dụng cho bảng này. Tài khoản 711 chưa được phân bổ về đơn vị.'
+  } else if (tab==='tax') {
+    title='VAT và chứng từ chỉ có thuế'
+    headers=['Kỳ','VAT Bravo','VAT Excel','Chênh VAT','Chỉ thuế (số CT)','Tiền thuế nhóm này','Chênh nếu tách nhóm']
+    const calc=(group,name)=>{
+      const b=sum(group,m=>m[mode].vat),e=sum(group,m=>m.ref.vat)
+      const only=sum(group,m=>m[mode].audit.vatOnly)
+      return [name,b,e,b-e,sum(group,m=>m[mode].audit.vatOnlyCount),only,b-e-only]
+    }
+    data=rows.map(m=>calc([m],monthName(m)))
+    total=calc(rows,'Tổng cộng')
+    diffs=[3,6]
+    hint='Đơn vị đồng. Nhóm chỉ có thuế gồm chứng từ có tổng trước VAT bằng 0 và VAT khác 0 trên các tài khoản được chọn. Cột cuối mô phỏng tách nhóm. Chưa điều chỉnh số hạch toán.'
+  } else if (tab==='goods') {
+    title='Doanh thu theo nhóm mặt hàng Bravo'
+    headers=['Nhóm trên hóa đơn','Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ']
+    const groups=new Map()
+    for (const m of rows) for (const [name,line] of Object.entries(m[mode].audit.goods)) {
+      if (!groups.has(name)) groups.set(name,[])
+      groups.get(name).push(line)
+    }
+    data=Array.from(groups,([name,lines])=>{
+      const n=sum(lines,r=>r.net),v=sum(lines,r=>r.vat)
+      const tons=lines.filter(r=>r.tonQty!=null)
+      return [name||'Chưa xác định mặt hàng',sum(lines,r=>r.lines),n,v,n+v,tons.length?sum(tons,r=>r.tonQty):null]
+    }).sort((a,b)=>b[2]-a[2])
+    total=['Tổng cộng',stat('lines'),bravo,vat,bravo+vat,stat('tonQty')]
+    const unknown=sum(rows,m=>m[mode].audit.goods['']?.net??0)
+    hint='Mỗi dòng hóa đơn vào một nhóm theo danh mục Mặt Hàng của Bravo. Còn '+fmt(unknown)+' đồng trước VAT chưa xác định nhóm. Cột tấn có thể lặp qua các dịch vụ, chỉ dùng để rà soát.'
+  } else if (tab==='weights') {
+    title='Trọng lượng ghi trên đầu chứng từ'
+    headers=['Kỳ','Số CT','Có trọng lượng','Trọng lượng Bravo','Đối chiếu được','Trùng số tấn','Thông qua Excel (tấn)']
+    data=rows.map(m=>{
+      const a=m[mode].audit
+      return [monthName(m),m[mode].docs,a.weights,a.weight,hasLedger?a.weightCompared:null,hasLedger?a.weightEqual:null,m.ref.throughput]
+    })
+    const hasWeight=rows.filter(m=>m[mode].audit.weights)
+    total=['Tổng có dữ liệu',stat('docs'),audit('weights'),hasWeight.length?sum(hasWeight,m=>m[mode].audit.weight):null,hasLedger?audit('weightCompared'):null,hasLedger?audit('weightEqual'):null,sum(rows,m=>m.ref.throughput)]
+    hint='GrossWeight được tính một lần trên mỗi chứng từ có giá trị khác 0. Đối chiếu số học với cột tấn thông qua khi có thể ghép duy nhất theo tiền. Chưa xác định ý nghĩa và đơn vị của GrossWeight. Không dùng làm tấn thông qua.'
+  } else if (tab==='ledger') {
+    const group=$('unit').value
+    title='Doanh thu ba nguồn · '+$('unit').selectedOptions[0].text
+    headers=['Tháng','Bravo','Sổ nhập ước tính','Excel tổng hợp','Bravo − Excel','Sổ − Excel','Trùng tiền (CT)']
+    data=rows.map(m=>{
+      const keys=group==='cl'?['cl','c5']:group?[group]:Object.keys(m.ledger.units)
+      const n=keys.length?sum(keys,k=>m.ledger.units[k]?.net):null
+      const b=group?sum(Object.values(m[mode].byCode),o=>sum(keys,k=>o[k]?.[0]??0)):m[mode].net
+      const x=group?sum(keys,k=>m.ref.units[k]):m.ref.net
+      return [monthName(m),b,n,x,b-x,n==null?null:n-x,group?null:m[mode].audit.matched]
+    })
+    const n=sum(data,r=>r[2])
+    total=['Tổng cộng',sum(data,r=>r[1]),n,sum(data,r=>r[3]),sum(data,r=>r[4]),sum(data,r=>r[5]),audit('matched')]
+    if (group) { headers.pop(); data.forEach(r=>r.pop()); total.pop() }
+    diffs=[4,5]
+    hint='Đơn vị đồng. Ước tính trước VAT theo thuế từng cột. Bỏ trống tổng nếu còn dòng có tiền nhưng thiếu phân bổ. '
+    hint+=group?'Chưa phân bổ tài khoản 711 về đơn vị. Cửa Lò bao gồm Bến số 5.':
+      'Có '+fmt(sum(rows,m=>m.ledger.nonzero))+' dòng có tiền, trong đó '+fmt(sum(rows,m=>m.ledger.numbered))+' dòng có số hóa đơn. Chỉ ghép thử tổng tiền sau VAT dương trùng duy nhất cả hai bên trong cùng tháng và đơn vị, gộp Cửa Lò với Bến số 5.'
+  } else if (tab==='shift') {
+    title='Khoản mục khác nhau trên các dòng trùng tiền'
+    headers=['Tháng','Đơn vị','Mã Bravo','Cột sổ nhập','Dòng Bravo','Trước VAT','Ví dụ trong sổ']
+    data=rows.flatMap(m=>m[mode].audit.shifts.map(d=>[monthName(m),offices[d.unit],d.source,d.target,d.lines,d.net,d.sheet+' · dòng '+d.row]))
+    data.sort((a,b)=>Math.abs(b[5])-Math.abs(a[5]))
+    total=['Tổng gợi ý','','','',sum(data,r=>r[4]),sum(data,r=>r[5]),'']
+    hint='Chỉ gợi ý kiểm tra nếu dòng sổ nhập có đúng một cột dịch vụ bằng toàn bộ tiền sau VAT và không có cảnh báo. Số tiền là tổng các dòng Bravo khác mã trong nhóm, tính bằng đồng. Cột cuối chỉ đến một dòng ví dụ. Chưa đổi mã khi thiếu số hóa đơn để xác nhận.'
+  } else if (tab==='issues') {
+    title='Sổ nhập · '+$('issueChoice').selectedOptions[0].text
+    headers=['Tháng','Đơn vị','Trang tính','Dòng','Lý do kiểm tra']
+    data=rows.flatMap(m=>m.ledger.issues.map(([unit,sheet,row,reason])=>[monthName(m),offices[unit],sheet,row,reason]))
+    const unresolved='Bốc xếp chưa tách dịch vụ container 001.'
+    if ($('issueChoice').value==='priority') data=data.filter(r=>r[4]!==unresolved)
+    if ($('issueChoice').value==='classification') data=data.filter(r=>r[4].includes(unresolved))
+    total=['Tổng số dòng','','',data.length,'']
+    hint='Mở bảng nhập của xí nghiệp và tìm đúng trang, dòng ghi trên bảng. Các cảnh báo này thuộc dữ liệu Excel và giữ nguyên ở cả hai chế độ chứng từ.'
+  } else if (tab==='months') {
+    title='Đối chiếu theo tháng'
+    headers=['Tháng','Chứng từ','Bravo trước VAT','Excel trước VAT','Chênh trước VAT','VAT Bravo','VAT Excel','Chênh VAT']
+    data=rows.map(m=>[monthName(m),m[mode].docs,m[mode].net,m.ref.net,netDiff(m),m[mode].vat,m.ref.vat,m[mode].vat-m.ref.vat])
+    const refVat=sum(rows,m=>m.ref.vat)
+    total=['Tổng cộng',stat('docs'),bravo,excel,bravo-excel,vat,refVat,vat-refVat]
+    diffs=[4,7]
+    hint='Đơn vị đồng. Ngày chứng từ quyết định tháng ghi nhận ở Bravo. Cần kiểm tra các khoản ghi nhận khác kỳ trên bảng Excel.'
+  } else if (tab==='units') {
+    title='Doanh thu trước VAT theo đơn vị'
+    headers=['Đơn vị','Tài khoản','Bravo','Excel','Chênh lệch']
+    data=[['Cửa Lò gồm Bến số 5','51131, 51181',['cl','c5']],['Bến Thủy','51132',['bt']],
+          ['Văn phòng','51133',['vp']],['Thu nhập khác','7111, 71181, 71182',['other']]].map(([name,acc,keys])=>{
+      const value=sum(rows,m=>sum(Object.values(m[mode].byCode),obj=>sum(keys,k=>obj[k]?.[0]??0)))
+      const ref=sum(rows,m=>sum(keys,k=>m.ref.units[k]))
+      return [name,acc,value,ref,ref==null?null:value-ref]
+    })
+    total=['Tổng cộng','',bravo,excel,bravo-excel]
+    diffs=[4]
+    hint='Đơn vị đồng. Hai nguồn cùng gộp Cửa Lò với Bến số 5. Excel không tách thu nhập khác thành một cột riêng. Các tài khoản 711 cần xác nhận phân bổ.'
+  } else if (tab==='quay') {
+    title='Bến số 5 · đối chiếu thử'
+    headers=['Tháng','Dòng Excel dương','Khớp số tiền','Chưa ghép','Bravo tạm tính','Excel trước VAT','Chênh tạm tính']
+    function match(group,name) {
+      const count=sum(group,m=>m.c5Count), matched=sum(group,m=>m[mode].candidates)
+      const b=sum(group,m=>m[mode].candidateNet), e=sum(group,m=>m.ref.units.c5)
+      return [name,count,matched,count-matched,b,e,e==null?null:b-e]
+    }
+    data=rows.map(m=>match([m],monthName(m)))
+    total=match(rows,'Tổng cộng')
+    diffs=[6]
+    hint='Chỉ ghép khi tổng sau VAT dương trùng duy nhất ở cả hai nguồn trong cùng tháng và toàn bộ dòng thuộc Cửa Lò. Cột tiền hiển thị trước VAT, bằng đồng. Cần xác nhận bằng số hóa đơn trước khi tách Bến số 5.'
+  } else if (tab==='cargo') {
+    title='Sản lượng theo mặt hàng · Excel'
+    headers=['Mặt hàng','Hướng hàng','Cửa Lò (tấn)','Bến Thủy (tấn)','Cộng (tấn)']
+    const groups=new Map()
+    for (const m of rows) for (const line of m.diag.cargo) {
+      const key=JSON.stringify([line.flow,line.name])
+      if (!groups.has(key)) groups.set(key,[])
+      groups.get(key).push(line)
+    }
+    function add(group,field) {
+      const values=group.map(row=>row[field]).filter(x=>x!=null)
+      return values.length ? sum(values,x=>x) : null
+    }
+    data=Array.from(groups.values(),group=>[group[0].name,group[0].flow,add(group,'cl'),add(group,'bt'),add(group,'total')])
+    data.sort((a,b)=>(b[4]??-1)-(a[4]??-1))
+    total=['Tổng chi tiết','',...[2,3,4].map(i=>add(data,i))]
+    const reported=sum(['reportCL','reportBT'],diag)
+    hint='Nguồn Excel SẢN LƯỢNG, phần I. Chỉ gộp dòng trùng tên và hướng hàng. Số tổng hợp là '+fmt(reported)+' tấn. Đây là mốc để kiểm tra việc tính sản lượng từ hóa đơn Bravo.'
+    if (reported==null || total[4]==null) hint+=' Thiếu dữ liệu để so sánh tổng.'
+    else if (reported!==total[4]) hint+=' Tổng chi tiết chưa khớp số tổng hợp.'
+  } else {
+    title='Kiểm tra sản lượng thông qua'
+    headers=['Tháng','Cửa Lò chi tiết','Cửa Lò tổng hợp','Bến Thủy chi tiết','Bến Thủy tổng hợp','Thông qua (tấn)','TEU Excel','Tấn dịch vụ Bravo']
+    const fields=['clTons','reportCL','btTons','reportBT']
+    data=rows.map(m=>[monthName(m),...fields.map(k=>m.diag[k]),m.ref.throughput,m.diag.teu,m[mode].tonQty])
+    total=['Tổng cộng',...fields.map(diag),sum(rows,m=>m.ref.throughput),diag('teu'),stat('tonQty')]
+    hint='Các cột sản lượng, trừ cột cuối, lấy từ Excel. Cột cuối cộng số lượng dịch vụ có đơn vị tấn. Có '+fmt(stat('repeatTons'))+' chứng từ lặp cùng mặt hàng và cùng số tấn ở nhiều dịch vụ. Không dùng tổng này làm sản lượng thông qua. '+fmt(stat('mapped'))+' / '+fmt(stat('nonzero'))+' dòng có tiền trước VAT khác 0 nhận diện được nhóm mặt hàng.'
+    if (sum(['reportCL','reportBT'],diag)!==total[5]) hint+=' Cần kiểm tra tổng hai xí nghiệp với báo cáo doanh thu.'
+  }
+  $('context').textContent=title+' · '+label()
+  $('tableNote').textContent=hint
+  table('detailTable',headers,data,total,diffs,title)
+  download={headers,data:[...data,total],title,hint}
+}
+function render() {
+  const rows=selected()
+  const stat=key=>sum(rows,m=>m[mode][key])
+  const excel=sum(rows,m=>m.ref.net), bravo=stat('net'), vat=stat('vat'), delta=bravo-excel
+  const excelVat=sum(rows,m=>m.ref.vat), gross=sum(rows,m=>m.ref.gross)
+  const items=breakdown(rows)
+  const gap=items.filter(r=>r[3]!=null).reduce((a,b)=>Math.abs(a[3])>=Math.abs(b[3])?a:b)
+  const missing=sum(rows,m=>m.posted.docs-m.issued.docs)
+  const missingNet=sum(rows,m=>m.posted.net-m.issued.net)
+  document.querySelectorAll('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mode===mode)))
+  document.querySelectorAll('[data-tab]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.tab===tab)))
+  $('timestamp').textContent='Dữ liệu lúc '+asOf+'  ·  '+label()+'  ·  '+scopeName()
+  $('range').textContent=label()+' · đồng'
+  $('metrics').replaceChildren(
+    metric('Bravo trước VAT',fmt(bravo),'Đồng · '+scopeName().toLowerCase(),'primary'),
+    metric('Excel trước VAT',fmt(excel),'Đồng · Báo cáo Kinh doanh'),
+    metric('Chênh trước VAT',signed(delta),'Đồng · Bravo trừ Excel',tone(delta)),
+    metric('Chứng từ Bravo',fmt(stat('docs')),fmt(stat('lines'))+' dòng chi tiết'))
+  chart()
+  showEvidence(rows)
+  table('compare',['Chỉ tiêu','Bravo','Excel','Chênh lệch'],
+    [['Trước VAT',bravo,excel,delta],['VAT',vat,excelVat,vat-excelVat]],
+    ['Sau VAT',bravo+vat,gross,bravo+vat-gross],[3],'Đối chiếu tiền và thuế')
+  note('insight',gap[3] ? 'Khoản mục chênh lớn nhất' : 'Các khoản mục đã xác định đều khớp',
+    gap[3] ? gap[0]+' chênh '+signed(gap[3])+' đồng trước VAT. Các khoản chênh trái dấu có thể bù trừ khi cộng tổng.' : 'Kiểm tra thêm các dòng chưa xác định và VAT.')
+  note('scope','Phạm vi chứng từ',
+    (mode==='posted'?'Đang tính cả ':'Đã loại ')+fmt(missing)+' chứng từ nằm ngoài nhóm đã phát hành, tương ứng '+fmt(missingNet)+' đồng trước VAT.')
+  details(rows,items,bravo,excel,vat)
+  $('checks').textContent='Có '+fmt(stat('taxMismatch'))+' chứng từ lệch VAT giữa đầu chứng từ và tổng chi tiết trong kỳ chọn. '+
+    (hasDiagnostics ? 'Cảnh báo của các tệp chi tiết và sản lượng được liệt kê theo tháng.' : 'Chưa đọc đủ tệp chi tiết và sản lượng cho kỳ đối chiếu.')
+  $('warnings').replaceChildren(...rows.flatMap(m=>(m.diag.warnings||[]).map(w=>node('li',monthName(m)+' · '+w))))
+}
+function csvValue(value) {
+  if (value==null) return ''
+  if (typeof value==='number') return String(value).replace('.',',')
+  let text=String(value)
+  if (/^\s*[=+\-@]/.test(text)) text="'"+text
+  return '"'+text.replaceAll('"','""')+'"'
+}
+function exportTable() {
+  const {headers,data,title,hint}=download
+  const name='Bravo-'+year+'-'+($('period').value?pad($('period').value):'luy-ke')+'-'+mode+'-'+tab+'.csv'
+  const entries=[[title,label(),scopeName(),asOf],headers,...data,[hint]]
+  const csv=entries.map(row=>row.map(csvValue).join(';')).join('\r\n')
+  const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
+  const a=node('a')
+  a.href=url
+  a.download=name
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),5000)
+}
+$('period').add(new Option(allPeriod,''))
+months.forEach(m=>$('period').add(new Option(monthName(m)+'/'+year,m.month)))
+$('period').onchange=render
+$('reset').onclick=()=>{ $('period').value=''; render() }
+document.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>{mode=el.dataset.mode;render()})
+document.querySelectorAll('[data-tab]').forEach(el=>{
+  el.hidden=(!hasDiagnostics && ['quay','tons'].includes(el.dataset.tab)) || (!hasCargo && el.dataset.tab==='cargo') ||
+    (!hasLedger && ['ledger','shift','issues'].includes(el.dataset.tab))
+  el.onclick=()=>{tab=el.dataset.tab;render()}
+})
+$('print').onclick=()=>window.print()
+$('unit').onchange=render
+$('grouping').onchange=render
+$('issueChoice').onchange=render
+document.querySelectorAll('#tabs>div').forEach(section=>section.hidden=!section.querySelector('button:not([hidden])'))
+$('csv').onclick=exportTable
+render()
+</script>
+</body>
+</html>

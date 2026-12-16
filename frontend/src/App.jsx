@@ -1,4 +1,4 @@
-import { BarChart3, Braces, ClipboardList, LayoutGrid, Settings, Ship, Users } from 'lucide-react';
+import { BarChart3, Braces, BriefcaseBusiness, ClipboardList, LayoutGrid, Settings, Ship, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Dashboard from './components/Dashboard';
 import Auth from './components/Auth';
@@ -8,6 +8,8 @@ import { permittedHash } from './app-navigation';
 import './App.css';
 
 const ApiInspector = lazy(() => import('./components/ApiInspector'));
+const Business = lazy(() => import('./components/Business'));
+const businessSection = { href: '#business', label: 'Kinh doanh', icon: BriefcaseBusiness };
 
 const plans = { href: '#management', label: 'Kế hoạch', icon: ClipboardList };
 const headerSections = [{ href: '#overview', label: 'Báo cáo sản lượng', icon: BarChart3 }, plans];
@@ -33,9 +35,11 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
   const [planBusy, setPlanBusy] = useState(false);
   const [tooltipsHidden, setTooltipsHidden] = useState(false);
   const activeView = hash === '#management' ? 'management' : hash === '#admin' ? 'admin'
-    : hash === '#api-inspector' ? 'api-inspector' : 'reports';
+    : hash === '#api-inspector' ? 'api-inspector' : hash === '#business' ? 'business' : 'reports';
   const tools = systemSections.filter(({ href }) => permittedHash(href, user) === href);
-  const sections = sidebar ? sidebarSections : [...headerSections, ...tools];
+  const sections = [...(sidebar ? sidebarSections : headerSections)];
+  if (permittedHash('#business', user) === '#business') sections.push(businessSection);
+  if (!sidebar) sections.push(...tools);
   const currentHref = activeView === 'reports' && (!sidebar || hash === '#data-quality') ? '#overview' : hash;
   useEffect(() => {
     const element = header.current;
@@ -68,7 +72,7 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
     (Workspace ? main.current : window)?.scrollTo({ top: 0, behavior: 'instant' });
   }, [Workspace]);
   useEffect(() => {
-    if (!['#overview', '#management', '#admin', '#api-inspector'].includes(hash)) return;
+    if (!['#overview', '#management', '#admin', '#api-inspector', '#business'].includes(hash)) return;
     const frame = requestAnimationFrame(scrollToTop);
     return () => cancelAnimationFrame(frame);
   }, [hash, scrollToTop]);
@@ -86,7 +90,11 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
 
   const content = (
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
-      {activeView === 'api-inspector'
+      {activeView === 'business'
+        ? <Suspense fallback={<div className="view-loading" role="status">Đang tải báo cáo Kinh doanh…</div>}>
+          <Business user={user} onBusy={setPlanBusy} />
+        </Suspense>
+        : activeView === 'api-inspector'
         ? <Suspense fallback={<div className="view-loading" role="status">Đang tải mục kiểm tra API…</div>}><ApiInspector /></Suspense>
         : <Dashboard user={user} activeView={activeView} anchor={hash} onPlanBusyChange={setPlanBusy} compactLayout={sidebar} reportPanel={reportPanel} />}
     </main>

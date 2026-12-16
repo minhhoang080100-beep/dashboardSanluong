@@ -380,6 +380,38 @@ class ControlStore:
                     BEGIN SELECT RAISE(ABORT, 'Issue history is append only'); END;
                 CREATE TRIGGER IF NOT EXISTS issue_events_no_delete BEFORE DELETE ON issue_events
                     BEGIN SELECT RAISE(ABORT, 'Issue history is append only'); END;
+                CREATE TABLE IF NOT EXISTS business_adjustments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL,
+                    month INTEGER NOT NULL CHECK(month BETWEEN 1 AND 12), category TEXT NOT NULL,
+                    net INTEGER NOT NULL CHECK(typeof(net)='integer' AND net BETWEEN -1000000000000 AND 1000000000000),
+                    vat INTEGER NOT NULL CHECK(typeof(vat)='integer' AND vat BETWEEN -1000000000000 AND 1000000000000),
+                    reason TEXT NOT NULL CHECK(trim(reason)<>''), reference TEXT NOT NULL CHECK(trim(reference)<>''),
+                    created_by INTEGER NOT NULL REFERENCES users(id), created_by_name TEXT NOT NULL, created_at REAL NOT NULL,
+                    CHECK(net<>0 OR vat<>0)
+                );
+                CREATE INDEX IF NOT EXISTS business_adjustments_report ON business_adjustments(report_id,id);
+                CREATE TABLE IF NOT EXISTS business_decisions (
+                    adjustment_id INTEGER PRIMARY KEY REFERENCES business_adjustments(id),
+                    status TEXT NOT NULL CHECK(status IN ('approved','rejected','cancelled')),
+                    reviewed_by INTEGER NOT NULL REFERENCES users(id), reviewed_by_name TEXT NOT NULL,
+                    reviewed_at REAL NOT NULL, note TEXT NOT NULL CHECK(status<>'rejected' OR trim(note)<>'')
+                );
+                CREATE TRIGGER IF NOT EXISTS business_decisions_validate BEFORE INSERT ON business_decisions
+                    WHEN EXISTS(SELECT 1 FROM business_decisions WHERE adjustment_id=NEW.adjustment_id)
+                      OR NOT EXISTS(SELECT 1 FROM business_adjustments WHERE id=NEW.adjustment_id
+                                    AND (created_by=NEW.reviewed_by)=(NEW.status='cancelled'))
+                    BEGIN SELECT RAISE(ABORT, 'Invalid adjustment decision'); END;
+                CREATE TRIGGER IF NOT EXISTS business_adjustments_no_replace BEFORE INSERT ON business_adjustments
+                    WHEN EXISTS(SELECT 1 FROM business_adjustments WHERE id=NEW.id)
+                    BEGIN SELECT RAISE(ABORT, 'Adjustment history is append only'); END;
+                CREATE TRIGGER IF NOT EXISTS business_adjustments_no_update BEFORE UPDATE ON business_adjustments
+                    BEGIN SELECT RAISE(ABORT, 'Adjustment history is append only'); END;
+                CREATE TRIGGER IF NOT EXISTS business_adjustments_no_delete BEFORE DELETE ON business_adjustments
+                    BEGIN SELECT RAISE(ABORT, 'Adjustment history is append only'); END;
+                CREATE TRIGGER IF NOT EXISTS business_decisions_no_update BEFORE UPDATE ON business_decisions
+                    BEGIN SELECT RAISE(ABORT, 'Decision history is append only'); END;
+                CREATE TRIGGER IF NOT EXISTS business_decisions_no_delete BEFORE DELETE ON business_decisions
+                    BEGIN SELECT RAISE(ABORT, 'Decision history is append only'); END;
             """)
             # Additive, idempotent migration: never rewrite approved rows.
             # Serialize schema inspection/additions across concurrent workers.

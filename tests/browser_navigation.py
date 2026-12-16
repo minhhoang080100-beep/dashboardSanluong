@@ -85,9 +85,9 @@ def main():
         page.goto(f"{args.url.rstrip('/')}#admin")
         active_view(page, "admin")
         expect(page.locator(".sidebar")).to_have_count(0)
-        expect(page.locator(".top-nav a")).to_have_count(4)
+        expect(page.locator(".top-nav a")).to_have_count(5)
         assert page.locator(".top-nav a").evaluate_all("links => links.map(link => link.getAttribute('href'))") == [
-            "#overview", "#management", "#api-inspector", "#admin"]
+            "#overview", "#management", "#business", "#api-inspector", "#admin"]
         expect(page.locator("#admin-content")).to_be_visible()
         expect(page.get_by_role("heading", name="Tài khoản nội bộ", exact=True)).to_be_visible()
         expect(page.get_by_text("Chưa có tài khoản.", exact=True)).to_be_visible()

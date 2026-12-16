@@ -1,0 +1,286 @@
+"""Validate the private Bravo/Excel aggregate snapshot before serving it.
+
+The offline exporter uses the same checks without importing the web stack.
+Only the snapshot contract is accepted, never source rows or credentials.
+"""
+from datetime import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+
+
+DEFAULT_PATH = Path(__file__).resolve().parent / ".data" / "business-report.json"
+TIME_FORMAT = "%H:%M ngày %d/%m/%Y"
+MAX_BYTES = 4 * 1024 * 1024
+UNITS = {"cl", "bt", "vp", "c5"}
+MAX_NUMBER = 2**53 - 1
+
+
+def _check(ok):
+    if not ok:
+        raise ValueError("Dữ liệu báo cáo kinh doanh không đúng mẫu hoặc không cân đối.")
+
+
+def _object(pairs):
+    obj = dict(pairs)
+    _check(len(obj) == len(pairs))
+    return obj
+
+
+def _fields(obj, keys, optional=""):
+    required = set(keys.split())
+    _check(isinstance(obj, dict) and required <= obj.keys() <= required.union(optional.split()))
+
+
+def _integer(x, minimum=-MAX_NUMBER):
+    _check(type(x) is int and minimum <= x <= MAX_NUMBER)
+
+
+def _quantity(value):
+    if value is not None:
+        _check(type(value) in (float, int) and math.isfinite(value) and abs(value) <= MAX_NUMBER)
+
+
+def _text(x, size=256, empty=False):
+    _check(isinstance(x, str) and (empty or x.strip()) and len(x) <= size
+           and x.isprintable() and not any(c in x for c in "<>"))
+
+
+def _reference(ref, codes, year, month):
+    _fields(ref, "net vat gross throughput handling sheet items units matrix")
+    for k in ("net", "vat", "gross", "throughput", "handling"):
+        _integer(ref[k])
+    _check(re.fullmatch(rf"T0?{month}\.{year}", ref["sheet"], re.I))
+    _check(ref["net"] + ref["vat"] == ref["gross"])
+    _check(ref["matrix"].keys() == ref["items"].keys() == codes and ref["units"].keys() == UNITS)
+    totals = dict.fromkeys(UNITS, 0)
+    for code, cells in ref["matrix"].items():
+        _check(cells.keys() == UNITS)
+        for unit, amount in cells.items():
+            if amount is not None:
+                _integer(amount)
+                totals[unit] += amount
+        _integer(ref["items"][code])
+        _check(sum(v for v in cells.values() if v is not None) == ref["items"][code])
+    for amount in ref["units"].values():
+        _integer(amount)
+    _check(totals == ref["units"] and sum(totals.values()) == ref["net"])
+
+
+def _audit(stats, codes):
+    audit = stats["audit"]
+    counts = "matched c5 weights weightCompared weightEqual vatOnlyCount"
+    amounts = "matchedNet matchedGross rentNet rentVat vatOnly"
+    _fields(audit, f"{counts} {amounts} weight goods shifts", "evidence")
+    for key in counts.split():
+        _integer(audit[key], 0)
+        _check(audit[key] <= stats["docs"])
+    for key in amounts.split():
+        _integer(audit[key])
+    _quantity(audit["weight"])
+    _check(audit["weightEqual"] <= audit["weightCompared"] <= audit["weights"])
+    _check(audit["c5"] <= audit["matched"])
+    classified = set()
+    for name, item in audit["goods"].items():
+        _text(name, empty=True)  # An empty commodity is a valid, unclassified group.
+        _check(name not in {"__proto__", "prototype", "constructor"})
+        _fields(item, "net vat lines tonQty", "tonBreakdown")
+        _integer(item["lines"], 1)
+        _integer(item["net"])
+        _integer(item["vat"])
+        _quantity(item["tonQty"])
+        classified.add("tonBreakdown" in item)
+        if "tonBreakdown" in item:
+            parts = item["tonBreakdown"]
+            amounts = "quay ambiguous missing other adjustment"
+            _fields(parts, amounts + " unknownQty")
+            _integer(parts["unknownQty"], 0)
+            _check(parts["unknownQty"] + int(item["tonQty"] is not None) <= item["lines"])
+            for key in amounts.split():
+                _check(parts[key] is not None)
+                _quantity(parts[key])
+                if key != "adjustment":
+                    _check(parts[key] >= 0)
+                if item["tonQty"] is None:
+                    _check(parts[key] == 0)
+            _check(parts["missing"] == 0 if name else
+                   parts["quay"] == parts["ambiguous"] == parts["other"] == 0)
+            _check(math.isclose(math.fsum(parts[key] for key in amounts.split()), item["tonQty"] or 0,
+                                abs_tol=1e-7, rel_tol=1e-14))
+    _check(len(classified) <= 1)
+    _check(math.isclose(math.fsum(g["tonQty"] or 0 for g in audit["goods"].values()),
+                        stats["tonQty"], abs_tol=1e-7, rel_tol=1e-14))
+    for key in ("net", "vat", "lines"):
+        _check(stats[key] == sum(g[key] for g in audit["goods"].values()))
+    _check(isinstance(audit["shifts"], list) and isinstance(audit.get("evidence", []), list))
+    for shift in audit["shifts"]:
+        _fields(shift, "unit source target net lines sheet row")
+        _check(shift["unit"] in UNITS and shift["source"] in codes and shift["target"] in codes)
+        _text(shift["sheet"], 31)
+        _integer(shift["row"], 1)
+        _integer(shift["lines"], 1)
+        _integer(shift["net"])
+    for item in audit.get("evidence", []):
+        _fields(item, "metric label amount")
+        _check(item["metric"] in {"net", "vat"})
+        _integer(item["amount"])
+        _text(item["label"], 512)
+
+
+def _stats(stats, codes):
+    counts = "docs lines unknown unmapped adjustments nonzero mapped repeatTons repeatCont candidates taxMismatch"
+    _fields(stats, f"{counts} net vat tonQty candidateNet byCode audit")
+    for key in counts.split():
+        _integer(stats[key], 0)
+    for key in ("net", "vat", "candidateNet"):
+        _integer(stats[key])
+    _check(stats["docs"] <= stats["lines"] and stats["mapped"] <= stats["nonzero"] <= stats["lines"])
+    _check(stats["unmapped"] <= stats["unknown"] <= stats["lines"])
+    _check(max(stats[k] for k in ("adjustments", "repeatTons", "repeatCont", "candidates", "taxMismatch"))
+           <= stats["docs"])
+    _check(stats["tonQty"] is not None)
+    _quantity(stats["tonQty"])
+    net = vat = c5 = 0
+    for code, units in stats["byCode"].items():
+        _check(code in codes or code == "?")
+        _check(units and units.keys() <= UNITS | {"other"})
+        for unit, pair in units.items():
+            _check(isinstance(pair, list) and len(pair) == 2)
+            _integer(pair[0])
+            _integer(pair[1])
+            net += pair[0]
+            vat += pair[1]
+            if unit == "c5":
+                c5 += pair[0]
+    _check((net, vat, c5) == (stats["net"], stats["vat"], stats["candidateNet"]))
+    _audit(stats, codes)
+
+
+def _diagnostics(diag, month):
+    if diag == {}:
+        return
+    _fields(diag, "month c5Sheet clTons btTons reportCL reportBT teu cargo warnings")
+    _integer(diag["month"])
+    _check(diag["month"] == month)
+    _text(diag["c5Sheet"], 31)
+    for key in ("clTons", "btTons", "reportCL", "reportBT", "teu"):
+        _quantity(diag[key])
+    _check(isinstance(diag["warnings"], list) and isinstance(diag["cargo"], list))
+    for warning in diag["warnings"]:
+        _text(warning, 512)
+    # Discrepancies between the two Excel sources are valid review evidence.
+    for item in diag["cargo"]:
+        _fields(item, "flow name cl bt total")
+        _text(item["flow"])
+        _text(item["name"])
+        for key in ("cl", "bt", "total"):
+            _quantity(item[key])
+
+
+def _ledger(ledger):
+    _fields(ledger, "count known gross units issues nonzero numbered")
+    for key in ("count", "known", "nonzero", "numbered"):
+        _integer(ledger[key], 0)
+    _check(ledger["numbered"] <= ledger["nonzero"] <= ledger["known"] <= ledger["count"])
+    if ledger["gross"] is not None:
+        _integer(ledger["gross"])
+    _check(ledger["units"].keys() <= UNITS)
+    for stats in ledger["units"].values():
+        _fields(stats, "lines missing estimated net")
+        _integer(stats["lines"], 0)
+        _integer(stats["missing"], 0)
+        _check(type(stats["estimated"]) is bool and stats["missing"] <= stats["lines"])
+        if stats["net"] is not None:
+            _integer(stats["net"])
+            _check(not stats["missing"])
+    _check(sum(s["lines"] for s in ledger["units"].values()) == ledger["count"])
+    _check(isinstance(ledger["issues"], list))
+    for issue in ledger["issues"]:
+        _check(isinstance(issue, list) and len(issue) == 4 and issue[0] in UNITS)
+        _text(issue[1], 31)
+        _integer(issue[2], 1)
+        _text(issue[3], 512)
+
+
+def parse_report(payload: bytes) -> dict:
+    """Accept only the aggregate JSON generated by scripts.bravo_revenue."""
+    _check(0 < len(payload) <= MAX_BYTES)
+    try:
+        report = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=_object)
+        _fields(report, "year asOf labels months", "provisional provisionalAsOf")
+        year, months, codes = report["year"], report["months"], report["labels"].keys()
+        _integer(year, 1000)
+        _check(year <= 9999 and codes and isinstance(months, list) and 1 <= len(months) <= 12)
+        baseline = datetime.strptime(report["asOf"], TIME_FORMAT)
+        if "provisionalAsOf" in report:
+            _check(datetime.strptime(report["provisionalAsOf"], TIME_FORMAT) >= baseline)
+        for code, label in report["labels"].items():
+            _check(re.fullmatch("[0-9]{3}", code))
+            _text(label)
+        provisional = report.get("provisional", [])
+        _check(isinstance(provisional, list) and len(months) + len(provisional) <= 12)
+        for number, month in enumerate(months + provisional, 1):
+            if number <= len(months):
+                _fields(month, "month ref posted issued excluded c5Count diag", "ledger")
+                _reference(month["ref"], codes, year, number)
+            else:
+                _fields(month, "month posted issued excluded c5Count diag")
+                _check(month["c5Count"] == 0 and month["diag"] == {})
+            _integer(month["month"])
+            _check(month["month"] == number)
+            _integer(month["c5Count"], 0)
+            for account, amount in month["excluded"].items():
+                _check(re.fullmatch(r"[0-9.]{1,24}|\?", account))
+                _integer(amount)
+            for key in ("posted", "issued"):
+                _stats(month[key], codes)
+                if number > len(months):
+                    _check(month[key]["audit"]["matched"] == 0 and not month[key]["audit"]["shifts"]
+                           and not month[key]["audit"].get("evidence"))
+            _check(month["posted"]["docs"] > 0)
+            _check(month["posted"]["candidates"] <= month["c5Count"])
+            for key in ("docs", "lines", "candidates"):
+                _check(month["issued"][key] <= month["posted"][key])
+            _diagnostics(month["diag"], number)
+            if "ledger" in month:
+                _ledger(month["ledger"])
+        return report
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise ValueError("Dữ liệu báo cáo kinh doanh không đúng mẫu hoặc không cân đối.") from None
+
+
+def report_path():
+    path = os.environ.get("DASHBOARD_BUSINESS_FILE")
+    if path:
+        return Path(path)
+    state = os.environ.get("DASHBOARD_STATE_PATH")
+    return Path(state).with_name(DEFAULT_PATH.name) if state else DEFAULT_PATH
+
+
+def load_report() -> dict:
+    """Adjustments apply to the compared period only, independent of later invoices."""
+    if __package__:
+        from .control_store import ControlError
+    else:
+        from control_store import ControlError
+
+    try:
+        path = report_path()
+        if not path.is_file():
+            raise FileNotFoundError
+        with path.open("rb") as handle:
+            report = parse_report(handle.read(MAX_BYTES + 1))
+        canonical = {k: report[k] for k in ("year", "labels", "months")}
+        encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                             separators=(",", ":")).encode("utf-8")
+        report["report_id"] = hashlib.sha256(encoded).hexdigest()
+        return report
+    except FileNotFoundError:
+        raise ControlError(503, "BUSINESS_REPORT_MISSING",
+                           "Chưa có dữ liệu báo cáo kinh doanh. Vui lòng liên hệ quản trị viên.") from None
+    except (OSError, ValueError):
+        raise ControlError(503, "BUSINESS_REPORT_INVALID",
+                           "Không đọc được báo cáo kinh doanh. Vui lòng kiểm tra tệp tổng hợp.") from None

@@ -39,3 +39,16 @@ def test_context_cannot_be_nested_under_backend(tmp_path):
     backend.mkdir()
     with pytest.raises(ValueError, match='outside'):
         prepare(backend, backend / 'release')
+
+
+def test_standalone_dockerfile_only_uses_available_sources(tmp_path):
+    backend = Path(__file__).resolve().parents[1] / 'backend'
+    output = tmp_path / 'standalone'
+    manifest = prepare(backend, output)
+    assert not any(name.startswith(('business_', 'bravo/')) for name in manifest)
+    instructions = (output / 'Dockerfile').read_text(encoding='utf-8')
+    assert 'COPY bravo ' not in instructions and 'COPY business_' not in instructions
+    for instruction in instructions.splitlines():
+        if instruction.startswith('COPY '):
+            for name in instruction.split()[1:-1]:
+                assert (output / name).exists(), name
