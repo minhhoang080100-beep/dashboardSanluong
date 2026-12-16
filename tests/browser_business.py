@@ -118,6 +118,9 @@ def test_views(client, first, second, viewer, channel, output):
         expect(page.locator(".biz-bars button")).to_have_count(len(report["months"]))
         expect(page.get_by_role("button", name="Đối chiếu", exact=True)).to_have_count(0)
         expect(page.get_by_role("button", name="Kỳ chưa có Excel", exact=True)).to_have_count(0)
+        invoice_status = page.get_by_label("Trạng thái hóa đơn")
+        expect(invoice_status).to_have_value("posted")
+        expect(page.locator(".biz-metric span", has_text="Số chứng từ")).to_be_visible()
         snapshot(page, "doanh-thu")
         expect(page.locator('.top-nav a[href="#business"]')).to_have_attribute("aria-current","page")
         page.locator(".biz-bars button").first.click()
@@ -127,18 +130,20 @@ def test_views(client, first, second, viewer, channel, output):
         with page.expect_download() as event:
             page.get_by_role("button", name="Xuất CSV").click()
         assert str(net) in event.value.path().read_text(encoding="utf-8-sig")
-        page.locator(".biz-switch select").select_option("issued")
+        invoice_status.select_option("issued")
         expected = sum(m["issued"]["net"] for m in report["months"])
         expect(page.locator(".biz-metric strong").first).to_have_text(f"{expected:,}".replace(",", "."))
         latest = report["months"][-1]
         page.locator(".biz-head select").select_option(str(latest["month"]))
         for mode in ("issued", "posted"):
-            page.locator(".biz-switch select").select_option(mode)
+            invoice_status.select_option(mode)
             expected = f"{latest[mode]['net']:,}".replace(",", ".")
             expect(page.locator(".biz-metric strong").first).to_have_text(expected)
             if mode == "issued":
                 workbook(page, latest["month"], mode)
         page.locator(".biz-switch").get_by_role("button", name="Sản lượng", exact=True).click()
+        expect(invoice_status).to_have_value("posted")
+        expect(page.locator(".biz-metric span", has_text="Số chứng từ")).to_be_visible()
         expect(page.locator(".biz-head select")).to_have_value(str(latest["month"]))
         page.locator(".biz-head select").select_option("")
         page.get_by_role("button", name="Theo hóa đơn Bravo", exact=True).click()

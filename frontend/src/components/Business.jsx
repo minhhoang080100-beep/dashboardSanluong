@@ -30,7 +30,7 @@ function cards(ctx, tab) {
   const {net, vat, docs, lines, plus, taxPlus, tons, unknownQty, repeatTons, changes} = ctx;
   if (tab === 'volume') return [
     ['Tấn dịch vụ', fmt(tons), 'Theo số lượng ghi trên hóa đơn'],
-    ['Chứng từ Bravo', fmt(docs), fmt(lines)+' dòng dịch vụ'],
+    ['Số chứng từ', fmt(docs), fmt(lines)+' dòng dịch vụ'],
     ['Có thể tính lặp', fmt(repeatTons), 'Chứng từ lặp tấn qua dịch vụ'],
     ['Thiếu số lượng', fmt(unknownQty), 'Dòng đơn vị tấn chưa ghi lượng'],
   ];
@@ -45,7 +45,7 @@ function cards(ctx, tab) {
     original,
     ['Thuế VAT',fmt(vat),'Đồng'],
     ['Tổng sau VAT',fmt(net+vat),'Đồng'],
-    ['Chứng từ',fmt(docs),fmt(lines)+' dòng hóa đơn'],
+    ['Số chứng từ',fmt(docs),fmt(lines)+' dòng hóa đơn'],
   ];
 }
 
@@ -217,7 +217,7 @@ function Workspace({snapshot, user, onSave, busy, onReload, error, onForbidden})
             <Icon size={17}/>{name}{id==='adjustments' && pending>0 && <span className="biz-badge">{pending}</span>}
           </button>)}
       </div>
-      {tab!=='adjustments' && <label>Chứng từ Bravo <select value={mode} onChange={(e)=>setFilter(e.target.value)}>
+      {tab!=='adjustments' && <label>Trạng thái hóa đơn <select value={mode} onChange={(e)=>setFilter(e.target.value)}>
         {Object.entries(modeNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}
       </select></label>}
     </div>
