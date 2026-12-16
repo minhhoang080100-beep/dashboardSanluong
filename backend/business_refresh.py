@@ -42,6 +42,8 @@ def _bravo_stats(stats):
     if "invoiceStatuses" in stats:
         result.update(invoiceStatuses=stats["invoiceStatuses"], vatDelta=stats["vatDelta"],
                       vatOnly=stats["audit"]["vatOnly"], vatOnlyCount=stats["audit"]["vatOnlyCount"])
+    if "cargoReview" in stats:
+        result["cargoReview"] = stats["cargoReview"]
     return result
 
 
@@ -102,9 +104,9 @@ def _candidate(base, now):
     return payload
 
 
-def _has_statuses(data):
+def _current_format(data):
     return data.get("source") == "bravo" and all(
-        "invoiceStatuses" in row["posted"] for row in data["months"])
+        "invoiceStatuses" in row["posted"] and "cargoReview" in row["posted"] for row in data["months"])
 
 
 def refresh_if_due(base):
@@ -120,7 +122,7 @@ def refresh_if_due(base):
             raise ValueError("Cấu hình cập nhật không đúng.")
         if base and base["year"] > now.year:
             return base, "failed"
-        if base and base["year"] == now.year and _has_statuses(base):
+        if base and base["year"] == now.year and _current_format(base):
             last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
             if last <= now < last + timedelta(minutes=interval):
                 return base, "current"
@@ -141,7 +143,7 @@ def refresh_if_due(base):
                 return latest or base, "reloaded" if latest else "failed"
             # Preserve the pre-migration snapshot for rollback and the last
             # snapshot of the previous year. Never overwrite an existing archive.
-            if current and (not _has_statuses(current) or current["year"] != now.year):
+            if current and (not _current_format(current) or current["year"] != now.year):
                 archive = path.with_name(f"{path.stem}.{current['year']}.{current['report_id']}.json")
                 if not archive.exists() and not archive.is_symlink():
                     save(archive, path.read_text(encoding="utf-8-sig"))

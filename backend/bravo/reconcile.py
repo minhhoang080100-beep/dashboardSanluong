@@ -8,6 +8,7 @@ from decimal import Decimal
 from itertools import groupby
 
 from .model import ACCOUNTS, CATEGORIES, dong, is_published
+from .cargo import SERVICE_GROUP
 from . import tonnage
 
 
@@ -74,6 +75,8 @@ def _target(row):
 def _goods(lines, goods):
     for r in lines:
         name = (getattr(r, "cargo_name", None) or "").strip() if r.commodity is not None else ""
+        if getattr(r, "cargo_source", None) == "service":
+            name = SERVICE_GROUP
         if name not in goods:
             goods[name] = dict(lines=0, net=0, vat=0, tonQty=None, tonByUnit={},
                                tonBreakdown=tonnage.empty_breakdown())

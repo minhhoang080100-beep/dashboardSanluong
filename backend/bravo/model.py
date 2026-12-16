@@ -37,6 +37,8 @@ def empty_result():
     return dict(net=0, vat=0, docs=0, lines=0, unknown=0, unmapped=0, adjustments=0,
                 nonzero=0, mapped=0, tonQty=0, repeatTons=0, repeatCont=0,
                 candidates=0, candidateNet=0, byCode={}, taxMismatch=0, vatDelta=0,
+                cargoReview={method: dict(lines=0, net=0, vat=0, tonQty=None)
+                             for method in ("alias", "inferred", "service")},
                 invoiceStatuses={})
 
 
@@ -83,6 +85,14 @@ def _accumulate(stats, lines, is_candidate, tax_delta):
             stats["nonzero"] += 1
             stats["mapped"] += int(row.commodity is not None)
         uom = normalize_unit(row.uom)
+        method = getattr(row, "cargo_source", None)
+        if method:
+            review = stats["cargoReview"][method]
+            review["lines"] += 1
+            review["net"] += amount
+            review["vat"] += tax
+            if uom == "tấn" and row.qty is not None:
+                review["tonQty"] = (review["tonQty"] or Decimal(0)) + row.qty
         if uom == "tấn" and row.qty is not None:
             tonnage += row.qty
         if (uom == "tấn" or uom.startswith("cont")) and amount and row.qty and row.qty > 0:
@@ -125,6 +135,9 @@ def _month(rows, diagnostic):
             _accumulate(issued, included, candidate, discrepancy)
     for stats in (posted, issued):
         stats["tonQty"] = float(stats["tonQty"])
+        for group in stats["cargoReview"].values():
+            if group["tonQty"] is not None:
+                group["tonQty"] = float(group["tonQty"])
         if max(abs(stats["net"]), abs(stats["vat"])) >= 2**53:
             raise ValueError("Số tiền vượt độ chính xác hiển thị của trình duyệt.")
     return dict(posted=posted, issued=issued, excluded=dict(excluded),

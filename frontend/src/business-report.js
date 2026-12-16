@@ -134,16 +134,45 @@ function groupGoods(audit) {
   return [...groups.entries()];
 }
 
-function goodsTable({audit, lines, net, vat, missing, missingLines}) {
+function cargoNote({stats, audit, missing, missingLines}) {
+  const reviews = stats.map((s) => s.cargoReview).filter(Boolean);
+  if (!reviews.length) {
+    return 'Số gốc theo danh mục Bravo.' + (missingLines
+      ? ' ' + formatValue(missingLines) + ' dòng chưa gắn mặt hàng, tổng trước VAT ' + formatValue(missing) + ' đồng.' : '');
+  }
+  // These are subsets of audit.goods, never additional rows in the report.
+  const notes = [];
+  function describe(entries, label) {
+    const count = pull(entries, 'lines');
+    if (!count) return;
+    const tons = known(entries, (g) => g.tonQty);
+    notes.push(formatValue(count) + ' dòng ' + label + ' (' + formatValue(pull(entries, 'net'))
+      + ' đồng trước VAT, ' + formatValue(pull(entries, 'vat')) + ' đồng VAT'
+      + (tons == null ? '' : ', ' + formatValue(tons) + ' tấn dịch vụ') + ').');
+  }
+  describe(reviews.map((r) => r.alias), 'nhận diện theo mã ngoài danh mục');
+  describe(reviews.map((r) => r.inferred), 'suy ra từ mô tả hoặc mã dịch vụ');
+  describe(reviews.map((r) => r.service), 'dịch vụ không gắn mặt hàng như phí cầu bến, buộc cởi dây hoặc thuê văn phòng');
+  describe(audit.map((a) => a.goods['']).filter(Boolean), 'chưa xác định mặt hàng');
+  if (!notes.length) return 'Số gốc theo danh mục Bravo.';
+  if (reviews.length < stats.length) {
+    notes.unshift('Chỉ có chi tiết cách phân loại cho ' + reviews.length + '/' + stats.length
+      + ' tháng. Số dòng chưa xác định tính cho cả kỳ.');
+  }
+  notes.unshift('Các dòng sau đã được tính trong bảng.');
+  if (!missingLines) notes.push('Không còn dòng chưa xác định mặt hàng.');
+  return notes.join(' ');
+}
+
+function goodsTable(ctx) {
+  const {audit, lines, net, vat, tons} = ctx;
   const rows = groupGoods(audit).map(([key, grouped]) => {
     const n = pull(grouped, 'net'), v = pull(grouped, 'vat');
     return [key || 'Chưa xác định mặt hàng', pull(grouped, 'lines'), n, v, gross(n, v), known(grouped,(g) => g.tonQty)];
   }).sort(byValue(2));
-  return table(['Nhóm mặt hàng Bravo','Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'], rows,
-    'Số gốc theo danh mục Bravo. ' + (missingLines
-      ? formatValue(missingLines) + ' dòng chưa gắn mặt hàng, tổng trước VAT ' + formatValue(missing) + ' đồng. ' : '')
-      + 'Tấn dịch vụ có thể lặp qua nhiều dịch vụ của một lô hàng.',
-    ['Tổng cộng', lines, net, vat, gross(net, vat), known(rows,(r) => r[5])]);
+  return table(['Mặt hàng và dịch vụ Bravo','Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'], rows,
+    cargoNote(ctx) + ' Tấn dịch vụ có thể lặp qua nhiều dịch vụ của một lô hàng.',
+    ['Tổng cộng', lines, net, vat, gross(net, vat), tons]);
 }
 
 function statusTable({stats, months}) {

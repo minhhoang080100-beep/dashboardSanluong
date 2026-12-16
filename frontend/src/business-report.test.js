@@ -126,6 +126,62 @@ test('goods and unit tables retain original amounts, including unknowns and zero
   assert.deepEqual(units.rows[3].slice(1), [5, 1, 6]);
 });
 
+const cargo = (lines = 0, net = 0, vat = 0, tonQty = null) => ({lines, net, vat, tonQty});
+
+test('cargo review describes existing invoice rows without adding money, lines or tonnes twice', () => {
+  const snapshot = fixture();
+  const [jan, feb] = snapshot.report.months;
+  jan.posted.audit.goods = {
+    'Gỗ viên nén': cargo(2,80,8,2.25),
+    'Dịch vụ không gắn mặt hàng': cargo(1,15,2),
+    '': cargo(1,5,1),
+  };
+  jan.posted.cargoReview = {
+    alias: cargo(1,30,3,1.5),
+    inferred: cargo(1,50,5,0.75),
+    service: cargo(1,15,2),
+  };
+  feb.posted.cargoReview = {alias:cargo(1,100,8,0), inferred:cargo(), service:cargo()};
+  const ctx = selectReport(snapshot,'','posted');
+  const model = businessTable(ctx,'goods');
+  assert.deepEqual(model.total, ['Tổng cộng',6,300,26,326,2.25]);
+  assert.equal(model.rows.length,5);
+  assert.deepEqual(model.rows.find((r) => r[0] === 'Gỗ viên nén'), ['Gỗ viên nén',2,80,8,88,2.25]);
+  assert.deepEqual(model.rows.find((r) => r[0] === 'Dịch vụ không gắn mặt hàng'),
+    ['Dịch vụ không gắn mặt hàng',1,15,2,17,null]);
+  assert.match(model.note,/2 dòng nhận diện theo mã ngoài danh mục \(130 đồng trước VAT, 11 đồng VAT, 1,5 tấn dịch vụ\)/);
+  assert.match(model.note,/1 dòng suy ra từ mô tả hoặc mã dịch vụ \(50 đồng trước VAT, 5 đồng VAT, 0,75 tấn dịch vụ\)/);
+  assert.match(model.note,/1 dòng dịch vụ không gắn mặt hàng.*\(15 đồng trước VAT, 2 đồng VAT\)/);
+  assert.match(model.note,/1 dòng chưa xác định mặt hàng \(5 đồng trước VAT, 1 đồng VAT\)/);
+  assert.ok(businessCsv(model, [ctx.name]).includes(model.note));
+  const volume = businessTable(ctx,'invoiceTons');
+  assert.deepEqual(volume.rows, [['Gỗ viên nén',2.25],['NPK',0]]);
+  assert.equal(volume.total[1],model.total[5]);
+  assert.equal(businessTable(ctx,'monthlyTons').total[1],model.total[5]);
+  assert.doesNotMatch(businessTable(ctx,'items').note,/mã ngoài danh mục/);
+  const single = businessTable(selectReport(snapshot,'2','posted'),'goods');
+  assert.match(single.note,/1 dòng nhận diện theo mã ngoài danh mục.*0 tấn dịch vụ/);
+  assert.match(single.note,/Không còn dòng chưa xác định mặt hàng/);
+  assert.doesNotMatch(single.note,/phí cầu bến|suy ra từ mô tả/);
+  const issued = businessTable(selectReport(snapshot,'1','issued'),'goods');
+  assert.doesNotMatch(issued.note,/mã ngoài danh mục|mô tả đủ điều kiện|phí cầu bến/);
+  assert.deepEqual(issued.total,['Tổng cộng',2,60,6,66,2.25]);
+});
+
+test('partial cargo review retains unclassified rows across the whole period and scopes its notes', () => {
+  const snapshot = fixture();
+  snapshot.report.months[1].posted.cargoReview = {alias:cargo(), inferred:cargo(1,100,7), service:cargo()};
+  const ctx = selectReport(snapshot,'','posted');
+  const table = businessTable(ctx,'goods');
+  assert.match(table.note,/cách phân loại cho 1\/2 tháng/);
+  assert.match(table.note,/1 dòng suy ra từ mô tả hoặc mã dịch vụ \(100 đồng trước VAT, 7 đồng VAT\)/);
+  assert.match(table.note,/1 dòng chưa xác định mặt hàng/);
+  assert.deepEqual(table.total,['Tổng cộng',6,300,26,326,2.25]);
+  const legacy = businessTable(selectReport(snapshot,'1','posted'),'goods');
+  assert.match(legacy.note,/1 dòng chưa gắn mặt hàng, tổng trước VAT 5 đồng/);
+  assert.doesNotMatch(legacy.note,/suy ra từ mô tả/);
+});
+
 test('unrecorded money remains blank, measured zero and approved-only values stay explicit', () => {
   const snapshot = fixture();
   snapshot.report.labels['008'] = 'Văn phòng';

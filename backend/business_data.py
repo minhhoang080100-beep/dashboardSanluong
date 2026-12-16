@@ -12,8 +12,10 @@ from pathlib import Path
 import re
 
 if __package__:
+    from .bravo.cargo import SERVICE_GROUP
     from .bravo.model import PUBLISHED
 else:
+    from bravo.cargo import SERVICE_GROUP
     from bravo.model import PUBLISHED
 
 
@@ -174,6 +176,30 @@ def _invoice_diagnostics(stats, native):
     _check(sum(groups.get(k, {}).get("docs", 0) for k in ("3", "6")) == stats["adjustments"])
 
 
+def _cargo_review(stats):
+    review = stats["cargoReview"]
+    _fields(review, "alias inferred service")
+    for part in review.values():
+        _fields(part, "lines net vat tonQty")
+        _integer(part["lines"], 0)
+        _integer(part["net"])
+        _integer(part["vat"])
+        _quantity(part["tonQty"])
+        if not part["lines"]:
+            _check(part["net"] == part["vat"] == 0 and part["tonQty"] is None)
+    goods = stats["audit"]["goods"]
+    service = review["service"]
+    _check(service["tonQty"] is None)
+    _check(bool(service["lines"]) == (SERVICE_GROUP in goods))
+    if service["lines"]:
+        _check(all(goods[SERVICE_GROUP][k] == v for k, v in service.items()))
+    _check(sum(part["lines"] for part in review.values()) + goods.get("", {}).get("lines", 0)
+           <= stats["lines"])
+    inferred = review["inferred"]
+    if inferred["lines"]:
+        _check(inferred["net"] > 0 and (inferred["tonQty"] is None or inferred["tonQty"] > 0))
+
+
 def _stats(stats, codes, *, native=False):
     counts = "docs lines unknown unmapped adjustments nonzero mapped repeatTons repeatCont taxMismatch"
     if not native:
@@ -182,7 +208,7 @@ def _stats(stats, codes, *, native=False):
     # Snapshots written before the status breakdown remain readable on refresh failure.
     diagnostics = "invoiceStatuses vatDelta" + (" vatOnly vatOnlyCount" if native else "")
     detailed = isinstance(stats, dict) and not stats.keys().isdisjoint(diagnostics.split())
-    _fields(stats, required + (" " + diagnostics if detailed else ""))
+    _fields(stats, required + (" " + diagnostics if detailed else ""), "cargoReview" if detailed else "")
     for key in counts.split():
         _integer(stats[key], 0)
     for key in (("net", "vat") if native else ("net", "vat", "candidateNet")):
@@ -214,6 +240,8 @@ def _stats(stats, codes, *, native=False):
         _goods(stats)
     else:
         _audit(stats, codes)
+    if "cargoReview" in stats:
+        _cargo_review(stats)
 
 
 def _diagnostics(diag, month):
@@ -287,6 +315,10 @@ def parse_report(payload: bytes) -> dict:
                 _check(isinstance(posted, dict) and issued == {
                     str(k): posted[str(k)] for k in PUBLISHED if str(k) in posted
                 })
+            if "cargoReview" in month.get("posted", {}) or "cargoReview" in month.get("issued", {}):
+                for key in ("alias", "inferred", "service"):
+                    _check(month["issued"]["cargoReview"][key]["lines"]
+                           <= month["posted"]["cargoReview"][key]["lines"])
             if native:
                 _fields(month, "month posted issued")
                 _integer(month["month"])
@@ -322,7 +354,7 @@ def parse_report(payload: bytes) -> dict:
             if "ledger" in month:
                 _ledger(month["ledger"])
         return report
-    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError, KeyError):
         raise ValueError("Dữ liệu báo cáo kinh doanh không đúng mẫu hoặc không cân đối.") from None
 
 

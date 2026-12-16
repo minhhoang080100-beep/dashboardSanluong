@@ -129,7 +129,17 @@ def test_views(client, first, second, viewer, channel, output):
         page.get_by_role("button", name="Theo mặt hàng", exact=True).click()
         with page.expect_download() as event:
             page.get_by_role("button", name="Xuất CSV").click()
-        assert str(net) in event.value.path().read_text(encoding="utf-8-sig")
+        goods_csv = event.value.path().read_text(encoding="utf-8-sig")
+        assert str(net) in goods_csv
+        reviews = [m["posted"]["cargoReview"] for m in report["months"] if m["posted"].get("cargoReview")]
+        for field, label in (("alias", "nhận diện theo mã ngoài danh mục"),
+                             ("inferred", "suy ra từ mô tả hoặc mã dịch vụ"),
+                             ("service", "dịch vụ không gắn mặt hàng")):
+            count = sum(r[field]["lines"] for r in reviews)
+            if count:
+                phrase = f"{count:,}".replace(",", ".") + " dòng " + label
+                expect(page.locator(".biz-note")).to_contain_text(phrase)
+                assert phrase in goods_csv
         page.get_by_role("button", name="Theo trạng thái", exact=True).click()
         expect(page.locator(".biz-caption h2")).to_contain_text("Theo trạng thái")
         expect(page.locator(".biz-note")).to_contain_text("số hóa đơn điện tử")

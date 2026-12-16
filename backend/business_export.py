@@ -164,6 +164,10 @@ def _revenue_sheet(book, report, mode, month, periods):
     _note(sheet, 6 + len(rows), "Cửa Lò gồm Bến số 5. Cột Cộng đã gồm thu khác thuộc nhóm tài khoản 711 chưa phân bổ cho xí nghiệp.")
     for row, text in enumerate(_revenue_notes(periods[-1]), 7 + len(rows)):
         _note(sheet, row, text, attention=True)
+    service = (periods[-1].get("cargoReview") or {}).get("service")
+    if service and service["lines"]:
+        _note(sheet, sheet.max_row + 1, f"Doanh thu tháng {month:02d} đã gồm {service['lines']} dòng dịch vụ "
+              f"không cần gắn mặt hàng ({_dong(service['net'])} trước VAT).")
 
 
 def _quantities(periods):
@@ -204,6 +208,25 @@ def _quantity_row(sheet, row, code, name, current, cumulative, *, total=False):
          counts=(current.get("missing"), cumulative.get("missing")))
 
 
+def _cargo_note(stats, month, current):
+    """Review groups are subsets of the monthly goods, never additional quantities."""
+    review = stats.get("cargoReview")
+    if not review:
+        return None
+    groups = (
+        (review.get("alias", {}).get("tonQty"), "theo mã ngoài danh mục"),
+        (review.get("inferred", {}).get("tonQty"), "phân loại theo mô tả hoặc dịch vụ"),
+        (current.get("", {}).get("total"), "chưa xác định mặt hàng"),
+    )
+    parts = []
+    for tons, label in groups:
+        if tons:
+            amount = f"{tons:,.3f}".translate(str.maketrans(".,", ",."))
+            parts.append(f"{amount} tấn {label}")
+    if parts:
+        return f"Trong tổng tháng {month:02d} có " + ", ".join(parts) + "."
+
+
 def _quantity_sheet(book, report, mode, month, periods):
     sheet = _sheet(book, f"SL {month:02d}", "SẢN LƯỢNG DỊCH VỤ THEO MẶT HÀNG TRÊN HÓA ĐƠN",
                    report, mode, month, "Đơn vị tính tấn dịch vụ")
@@ -233,6 +256,9 @@ def _quantity_sheet(book, report, mode, month, periods):
         alerts.append(f"{periods[-1]['repeatTons']} chứng từ lặp số tấn giữa các dịch vụ. Báo cáo giữ nguyên từng dòng.")
     if alerts:
         _note(sheet, 10 + len(cumulative), f"Trong tháng {month:02d}, " + " ".join(alerts), attention=True)
+    note = _cargo_note(periods[-1], month, current)
+    if note:
+        _note(sheet, sheet.max_row + 1, note)
 
 
 def export_report(report, mode, month) -> bytes:

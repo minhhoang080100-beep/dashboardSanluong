@@ -1,0 +1,177 @@
+"""Conservative matching for Bravo sales. Never use amounts or free text as labels."""
+from collections import Counter, namedtuple
+from itertools import groupby
+import re
+
+from .tonnage import normalize_unit as clean
+
+
+SERVICE_GROUP = "Dịch vụ không gắn mặt hàng"
+# Only these fields leave the source reader. In particular, discard descriptions.
+_FIELDS = ("doc copies booked invoice_status gross_weight invoice_number matching_reference "
+           "gross subtotal vat line account category amount tax service service_name canteen uom qty").split()
+SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source"])
+
+# Require the current target ID, code and name to agree before using an alternative source.
+TARGETS = {
+    "gỗ viên nén": (14558655, "GVNEN"),
+    "cont": (2117, "CO"),
+    "urea": (2126, "U"),
+    "npk": (2129, "NPK"),
+    "kaly": (2125, "KALY"),
+    "quặng": (2118, "Q"),
+}
+
+# Service identifiers are scoped to the Bravo catalogue. An ID alone, a revenue
+# category alone or a missing commodity alone does not identify a non-cargo service.
+SERVICES = (
+    ({"005", "012", "010"}, {"grt*h"}, {
+        1129: "Phí cầu bến", 1571: "Tiền tàu cập cầu và dịch vụ hỗ trợ",
+        1816: "Tiền tàu cập mạn và dịch vụ hỗ trợ", 467: "Phí cầu bến và dịch vụ hổ trợ",
+        14526895: "Phí cập cầu", 14527015: "Phí cập mạn", 3572: "Tiện ích cập cầu",
+        3571: "Phí dịch vụ tiện ích", 3573: "Tiện ích cập mạn",
+        14526935: "Phí dịch vụ tiện ích cập cầu", 14527055: "Phí dịch vụ tiện ích cập mạn",
+    }),
+    ({"010", "012"}, {"lần", "lan"}, {
+        466: "Phí đổ rác SH", 1555: "Phí buộc/cởi dây", 1549: "Tiền buộc dây",
+        1550: "Cởi dây", 464: "Buộc cởi dây", 892: "Phí buộc cởi dây",
+        1208: "Phí buộc dây", 1670: "Tiền mở dây",
+    }),
+    ({"005", "010"}, {"m3"}, {
+        465: "Phí cấp nước ngọt SH", 1101: "Tiền nước SH", 1127: "Nước sinh hoạt",
+        899: "Cấp nước", 1667: "Cấp nước",
+    }),
+    ({"008"}, {"tháng"}, {968: "Thuê nhà", 1061: "Thuê phòng làm việc"}),
+    ({"010", "012"}, {"kw", "kwh"}, {977: "Điện năng tiêu thụ", 872: "Tiền điện"}),
+    ({"005"}, {"tháng"}, {1862: "Phí neo đậu 4 tàu lai tại cầu cảng"}),
+    ({"012"}, {"giờ"}, {1544: "Tiền tàu cập cầu"}),
+)
+
+# Container moves with an explicit container service and unit. Exclude generic
+# lifting, vessel hatch work, stuffing and mixed services seen with other cargo.
+CONTAINER_MOVES = {
+    1154: 'Bốc xếp tàu <=> xe (20"F)', 1163: 'Bốc xếp tàu <=> xe (40"F)',
+    1195: 'Bốc xếp tàu <=> xe (40"E)', 1161: 'Bốc xếp tàu <=> xe (20"E)',
+    1150: 'Bốc xếp tàu <=> bãi (20"F)', 1151: 'Bốc xếp tàu <=> bãi (40"F)',
+    1153: 'Bốc xếp tàu <=> bãi (40"E)', 1152: 'Bốc xếp tàu <=> bãi (20"E)',
+    1149: 'Bốc xếp bãi <=> bãi (40"F)', 1159: 'Bốc xếp bãi <=> bãi (20"E)',
+    4634: 'Bốc xếp xe/bãi <=> bãi/xe (20"F)', 4631: 'Bốc xếp xe/bãi <=> bãi/xe (20"E)',
+    4632: 'Bốc xếp xe/bãi <=> bãi/xe (40"F)', 4633: 'Bốc xếp xe/bãi <=> bãi/xe (40"E)',
+    1176: 'Chuyển cont tàu - cầu - tàu (40"F)', 1162: 'Chuyển cont tàu - cầu - tàu (20"F)',
+    1166: 'Chuyển cont tàu - cầu - tàu (40"E)', 1147: 'Chuyển cont tàu - cầu - tàu (20"E)',
+    1324: "Bốc xếp Con't - xe", 951: "Nâng hạ cont",
+}
+HANDLING = {
+    1246: "Dịch vụ Bốc xếp tàu - kho", 1247: "Dịch vụ Bốc xếp tàu - xe",
+    1248: "Dịch vụ giao nhận ủy thác", 1272: "Dịch vụ Bốc xếp kho <=> xe",
+    1682: "Dịch vụ đóng dấu bao",
+}
+TRANSPORT = {2343: "Cước vận chuyển"}
+PACKAGE = {1938: "Cước dịch vụ bốc xếp trọn gói"}
+_ACTION = re.compile(
+    r"(?:cước )?(bốc xếp|vận chuyển) (urea|kaly|npk|quặng)"
+    r"(?: sắt|(?: \w+)? bao(?: \w+)?| \w+(?= \())?(?: \( *\w+ *\))?(?: tàu [\w .-]+)?"
+)
+_ORE_ROUTE = re.compile(
+    r"cước tàu .{1,100} vận chuyển quặng sắt từ cảng .{1,100} (?:đi|đến) cảng .{1,100} theo hợp đồng\b"
+)
+_EXCEPTION = re.compile(
+    r"\b(không|chưa|giảm|hoàn|hủy|huỷ|hủy bỏ|thay thế|điều chỉnh|hỗn hợp|nhiều loại|kaly rời|ngoại trừ)\b"
+)
+_MIXED = re.compile(r"\b(và|hoặc|kèm theo hàng)\b|[+&;]")
+
+
+def _matches(row, allowed):
+    return row.service in allowed and clean(row.service_name) == clean(allowed[row.service])
+
+
+def _explicit(row):
+    if row.commodity is not None:
+        return row.commodity, (row.cargo_name or "").strip(), None
+    if row.group_id is not None:
+        if (row.group_id == 2235 and row.group_code == "GVN" and row.group_parent == 2008
+                and clean(row.group_parent_name) == "tien luong" and clean(row.group_name) == "gỗ viên nén"):
+            return "gỗ viên nén"
+        return None
+    unit, code = clean(row.uom), (row.category or "").strip()
+    if any(code in codes and unit in units and _matches(row, services)
+           for codes, units, services in SERVICES):
+        return None, SERVICE_GROUP, "service"
+    return None
+
+
+def _infer(row, header, detail):
+    if (row.group_id is not None or type(row.invoice_status) is not int
+            or row.invoice_status not in (0, 1, 2) or not row.amount
+            or row.amount < 0 or not row.qty or row.qty < 0):
+        return None
+    unit, code = clean(row.uom), (row.category or "").strip()
+    if (code == "001" and _matches(row, CONTAINER_MOVES)
+            and (unit == "cont" or (unit == "cont 20" and row.service == 1324))):
+        return "cont"
+    if unit != "tấn":
+        return None
+    # Only a direct action + cargo phrase is usable. A word in a vessel name is insufficient.
+    if code == "009" and _matches(row, PACKAGE) and _ORE_ROUTE.match(detail):
+        return "quặng"
+    if code in ("002", "004") and _matches(row, HANDLING):
+        action = "bốc xếp"
+    elif code == "009" and _matches(row, TRANSPORT):
+        action = "vận chuyển"
+    else:
+        return None
+    # Do not spread the header to a line with a different, non-empty description.
+    match = _ACTION.fullmatch(detail or header)
+    if match and match[1] == action:
+        return match[2]
+    return None
+
+
+def classify(rows, catalogue):
+    """Prefer direct mappings. Multiple or conflicting cargo hints prevent inference."""
+    targets = {}
+    occurrences = Counter()
+    names = {"container", "cont", "đá", "thép", "ngô", "gạo", "urê", "kali", "đạm"}
+    for item_id, code, name in catalogue:
+        label = clean(name)
+        occurrences[label] += 1
+        if TARGETS.get(label) == (item_id, code):
+            targets[label] = (item_id, name.strip())
+        if label and label not in {"xe", "điện", "nước", "thiết bị"}:
+            names.add(label)
+    targets = {name: value for name, value in targets.items() if occurrences[name] == 1}
+    names.update(TARGETS)
+    tokens = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b")
+    output = []
+    for _, parts in groupby(rows, key=lambda r: r.doc):
+        group = list(parts)
+        header = clean(group[0].header_description)
+        details = [clean(r.detail_description) for r in group]
+        hints = set()
+        blocked = False
+        choices = []
+        for row, detail in zip(group, details):
+            choice = _explicit(row)
+            if isinstance(choice, str):
+                choice = (*targets[choice], "alias") if choice in targets else None
+            if choice and choice[0] is not None:
+                hints.add(clean(choice[1]))
+            elif row.group_id is not None:
+                blocked = True
+            choices.append(choice)
+        if not blocked and any(c is None for c in choices):
+            for text in [header, *details]:
+                hints.update("cont" if t == "container" else t for t in tokens.findall(text))
+                # The ore freight template has contractual boilerplate after the route.
+                description = text.partition(" theo hợp đồng")[0] if _ORE_ROUTE.match(text) else text
+                if _EXCEPTION.search(text) or _MIXED.search(description):
+                    blocked = True
+                    break
+        for row, choice, detail in zip(group, choices, details):
+            if choice is None and not blocked:
+                label = _infer(row, header, detail)
+                if label in targets and hints <= {label}:
+                    choice = (*targets[label], "inferred")
+            output.append(SalesLine(*(getattr(row, key) for key in _FIELDS),
+                                    *(choice or (None, "", None))))
+    return output

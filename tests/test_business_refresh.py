@@ -132,14 +132,17 @@ def test_reject_partial_inconsistent_or_identifying_status_data(source):
 
 
 @pytest.mark.parametrize("outage", [True, False])
-def test_migrate_recent_bravo_snapshot_once_or_keep_it_on_error(source, monkeypatch, outage):
+@pytest.mark.parametrize("has_statuses", [True, False])
+def test_migrate_recent_bravo_snapshot_once_or_keep_it_on_error(source, monkeypatch, outage, has_statuses):
     file, queries = source
     live.refresh_if_due(load_report())
     old = json.loads(file.read_bytes())
     for month in old["months"]:
         for mode in ("posted", "issued"):
-            for key in ("invoiceStatuses", "vatDelta", "vatOnlyCount", "vatOnly"):
-                month[mode].pop(key)
+            month[mode].pop("cargoReview")
+            if not has_statuses:
+                for key in ("invoiceStatuses", "vatDelta", "vatOnlyCount", "vatOnly"):
+                    month[mode].pop(key)
     save_report(file, old)
     original = file.read_bytes()
     before = load_report()
@@ -152,7 +155,35 @@ def test_migrate_recent_bravo_snapshot_once_or_keep_it_on_error(source, monkeypa
         data, status = live.refresh_if_due(before)
         assert status == "updated" and archive.read_bytes() == original
         assert data["months"][0]["posted"]["invoiceStatuses"]["1"]["docs"] == 1
+        assert "cargoReview" in data["months"][0]["posted"]
         assert live.refresh_if_due(data) == (data, "current") and len(queries) == 2
+
+
+def test_cargo_details_must_be_safe_consistent_subsets_of_the_goods(source):
+    live.refresh_if_due(load_report())
+    original = json.loads(source[0].read_bytes())
+    for change in ("raw", "partial", "unknown", "empty", "services", "quantity", "count", "modes"):
+        data = deepcopy(original)
+        month = data["months"][0]
+        review = month["posted"]["cargoReview"]
+        if change == "raw":
+            review["inferred"]["description"] = "Private text"
+        elif change == "partial":
+            del month["issued"]["cargoReview"]
+        elif change == "unknown":
+            review["invalid"] = {}
+        elif change == "empty":
+            review["alias"]["vat"] = 3
+        elif change == "services":
+            review["service"]["lines"] = 1
+        elif change == "quantity":
+            review["inferred"].update(lines=1, net=100, tonQty=-1)
+        elif change == "count":
+            review["inferred"].update(lines=2, net=100)
+        elif change == "modes":
+            month["issued"]["cargoReview"]["alias"]["lines"] = 1
+        with pytest.raises(ValueError):
+            parse_report(json.dumps(data).encode())
 
 
 def test_no_seed_and_busy_or_disabled_reader(source, monkeypatch):

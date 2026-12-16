@@ -164,6 +164,59 @@ def test_quantities_flag_repeats_and_missing_without_removing_lines(report):
     assert not _alerts(workbook(report, mode="issued")["SL 01"])
 
 
+def test_cargo_review_describes_only_selected_month_without_adding_totals(report):
+    selected = stats({"002": {"cl": [138, 11], "bt": [300, 24]}, "005": {"vp": [1234, 99]}}, {
+        "Gỗ viên nén": goods(1234.125, {"cl": 1234.125}),
+        "Đá": goods(2.5, {"bt": 2.5}),
+        "": goods(-.125, {"cl": -.125}, missing=1),
+        "Dịch vụ không gắn mặt hàng": goods(None, {}),
+    })
+    selected.update(taxMismatch=1, vatDelta=1)
+    report["months"][1]["posted"] = selected
+    baseline = workbook(report, month=2)
+    selected["cargoReview"] = {
+        "alias": dict(lines=1, net=150, vat=12, tonQty=1234.125),
+        "inferred": dict(lines=1, net=300, vat=24, tonQty=2.5),
+        "service": dict(lines=2, net=1234, vat=99, tonQty=None),
+    }
+    book = workbook(report, month=2)
+    assert book.sheetnames == baseline.sheetnames
+    for sheet in book:
+        rows = list(sheet.values)
+        assert rows[:-1] == list(baseline[sheet.title].values)
+        assert all(cell is None for cell in rows[-1][1:])
+    revenue, quantities = book.worksheets
+    assert "tháng 02 đã gồm 2 dòng dịch vụ" in revenue["A"][-1].value
+    assert "1.234 đồng trước VAT" in revenue["A"][-1].value
+    assert quantities["E6"].value == 1236.5 and quantities["H6"].value == 1248.845
+    assert "Dịch vụ không gắn mặt hàng" not in [cell.value for cell in quantities["B"]]
+    note = quantities["A"][-1].value
+    assert "tháng 02" in note and "1.234,125 tấn theo mã ngoài danh mục" in note
+    assert "2,500 tấn phân loại theo mô tả" in note and "-0,125 tấn chưa xác định mặt hàng" in note
+    assert "1 dòng thiếu số lượng" in _alerts(quantities)[0]
+
+
+def test_cargo_review_does_not_copy_previous_mode_month_or_empty_groups(report):
+    original = workbook(report)
+    issued = workbook(report, "issued")
+    report["months"][0]["posted"]["cargoReview"] = {
+        "inferred": dict(lines=1, net=1001, vat=80, tonQty=12.345),
+        "service": dict(lines=1, net=1000, vat=80, tonQty=None),
+    }
+    report["months"][1]["posted"]["cargoReview"] = {
+        "alias": dict(lines=0, net=0, vat=0, tonQty=None),
+        "inferred": dict(lines=1, net=-11, vat=-1, tonQty=0),
+        "service": dict(lines=0, net=0, vat=0, tonQty=None),
+    }
+    updated = workbook(report)
+    assert "12,345 tấn" in updated["SL 01"]["A"][-1].value
+    assert "0,000 tấn" not in updated["SL 01"]["A"][-1].value
+    for sheet in workbook(report, month=2):
+        assert list(sheet.values) == list(original[sheet.title].values) == list(updated[sheet.title].values)
+    for sheet in workbook(report, "issued"):
+        assert list(sheet.values) == list(issued[sheet.title].values)
+
+
 @pytest.mark.parametrize("mode,month", [("posted", -1), ("issued", 3), ("posted", 13),
                                          ("bad", 1), ("posted", True)])
 def test_invalid_or_unavailable_selection_is_not_substituted(report, mode, month):

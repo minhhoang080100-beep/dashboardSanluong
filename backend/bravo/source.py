@@ -5,8 +5,16 @@ import os
 import re
 from datetime import date, datetime, timedelta, timezone
 
+from .cargo import classify
+
 DATABASE = "B10_CangNgheTinh_Data"
 DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server")
+
+CATALOGUE_SQL = """
+SELECT g.Id, g.Code, g.Name FROM dbo.B20Item g
+JOIN dbo.B20Item parent ON parent.Id = g.ParentId
+WHERE parent.Name = N'Mặt Hàng' AND g.IsActive = 1
+"""
 
 # Only select fields required for the aggregate checks. The document identifier
 # never goes into the presentation model. Include out-of-scope lines here to
@@ -14,7 +22,7 @@ DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server")
 SALES_SQL = """
 WITH hdr AS (
     SELECT h.Id, h.BranchCode, h.Stt, h.DocCode, h.DocDate, h.EInvoiceStatus,
-           h.GrossWeight, h.EInvoiceNo,
+           h.GrossWeight, h.EInvoiceNo, h.Description,
            CASE WHEN TRY_CONVERT(bigint, h.DocNo) > 0
                      AND TRY_CONVERT(bigint, h.DocNo) = TRY_CONVERT(bigint, h.AtchDocNo)
                 THEN 1 ELSE 0 END AS matching_reference,
@@ -31,6 +39,9 @@ SELECT h.Id AS doc, h.copies, h.DocDate AS booked, h.EInvoiceStatus AS invoice_s
        h.TotalAmount AS gross, h.TotalAmount0 AS subtotal, h.TotalAmount3 AS vat,
        d.Id AS line, d.CreditAccount2 AS account, e.Code AS category,
        d.Amount2 AS amount, d.Amount3 AS tax, d.ItemId AS service, service.Name AS service_name,
+       d.GroupItemId AS group_id, g.Code AS group_code, g.Name AS group_name,
+       gp.Id AS group_parent, gp.Name AS group_parent_name,
+       h.Description AS header_description, d.Description AS detail_description,
        CASE WHEN gp.Name=N'Mặt Hàng' THEN g.Id END AS commodity,
        CASE WHEN gp.Name=N'Mặt Hàng' THEN g.Name END AS cargo_name,
        CASE WHEN service.Name=N'Tiền thuê căng tin' THEN 1 ELSE 0 END AS canteen,
@@ -94,8 +105,11 @@ def read_sales(year, last_month, *, first_month=1, trust_certificate=False, unat
                 raise ValueError("Dừng đọc vì database không đúng phạm vi.")
             conn.execute("SET LOCK_TIMEOUT 4000; SET DEADLOCK_PRIORITY LOW; SET NOCOUNT ON")
             with closing(conn.cursor()) as cursor:
+                cursor.execute(CATALOGUE_SQL)
+                catalogue = cursor.fetchall()
                 cursor.execute(SALES_SQL, start, end)
-                return cursor.fetchall()
+                rows = cursor.fetchall()
+        return classify(rows, catalogue)
     except pyodbc.Error as error:
         # Never include the connection string or server diagnostics in the report.
         state = str(error.args[0]) if error.args else ""

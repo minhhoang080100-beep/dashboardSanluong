@@ -1,8 +1,9 @@
 """Exercise the shared Bravo reader only through an in-memory ODBC double."""
+from itertools import cycle
 from datetime import date, datetime, timezone
 import sys
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
@@ -33,14 +34,14 @@ def odbc(monkeypatch):
     connect = Mock()
     connection = connect.return_value
     connection.execute.return_value.fetchval.return_value = "B10_CangNgheTinh_Data"
-    connection.cursor.return_value.fetchall.return_value = ["synthetic"]
+    connection.cursor.return_value.fetchall.side_effect = cycle([[(2117, "CO", "Cont")], []])
     monkeypatch.setitem(sys.modules, "pyodbc", SimpleNamespace(connect=connect, Error=FakeODBCError))
     return connect
 
 
 def test_shared_reader_checks_database_before_reading(odbc):
     assert offline.read_sales is source.read_sales
-    assert source.read_sales(2024, 2, unattended=True) == ["synthetic"]
+    assert source.read_sales(2024, 2, unattended=True) == []
     odbc.assert_called_once_with(ANY, autocommit=True, readonly=True, timeout=10)
     dsn = odbc.call_args.args[0]
     assert dsn.startswith("DRIVER={ODBC Driver 18 for SQL Server};")
@@ -51,7 +52,8 @@ def test_shared_reader_checks_database_before_reading(odbc):
     assert conn.timeout == 30
     assert conn.execute.call_args_list[0].args == ("SELECT DB_NAME()",)
     cursor = conn.cursor.return_value
-    cursor.execute.assert_called_once_with(source.SALES_SQL, date(2024, 1, 1), date(2024, 3, 1))
+    assert cursor.execute.call_args_list == [
+        call(source.CATALOGUE_SQL), call(source.SALES_SQL, date(2024, 1, 1), date(2024, 3, 1))]
     assert "h.DocDate >= ? AND h.DocDate < ?" in source.SALES_SQL
     cursor.close.assert_called_once_with()
     conn.close.assert_called_once_with()
@@ -67,7 +69,8 @@ def test_dates_bounded_by_vietnam_today(odbc, year, first, last, stop):
     source.read_sales(year, last, first_month=first, unattended=True, timeout_seconds=18)
     conn = odbc.return_value
     assert conn.timeout == 18
-    conn.cursor.return_value.execute.assert_called_once_with(source.SALES_SQL, date(year, first, 1), stop)
+    assert conn.cursor.return_value.execute.call_args_list == [
+        call(source.CATALOGUE_SQL), call(source.SALES_SQL, date(year, first, 1), stop)]
 
 
 @pytest.mark.parametrize("year,first,last", [
