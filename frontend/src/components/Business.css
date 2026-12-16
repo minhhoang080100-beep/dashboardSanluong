@@ -41,6 +41,9 @@
 .biz-root .biz-switch button { font-size: 14px; min-height: 41px; }
 .biz-root .biz-row .biz-accent { background: var(--biz-accent); color: white; border-color: transparent; }
 .biz-root .biz-row .biz-accent:hover { background: #16494c; color: white; }
+.biz-export-note { margin-top: 10px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.biz-actions .biz-error { width: 100%; max-width: 460px; font-size: 13px; overflow-wrap: anywhere; }
+.biz-block .biz-actions { min-width: 0; }
 .biz-badge { border-radius: 1rem; background: #f6e1c0; color: #884810; padding: 0 6px; font-size: 12px; }
 .biz-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; }
 .biz-block, .biz-metric {
@@ -103,6 +106,10 @@
   .biz-head h1 { font-size: 23px; }
   .biz-root .biz-choice { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .biz-root .biz-choice button { padding: 8px 4px; min-height: 43px; font-size: 13px; }
+  .biz-root .biz-choice button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .biz-block .biz-actions { width: 100%; gap: 6px; }
+  .biz-root .biz-block .biz-actions button { padding: 8px 6px; flex: 1 1 auto; gap: 4px; font-size: 12px; }
+  .biz-root .biz-block .biz-actions button:only-child { flex-grow: 0; }
   .biz-head .biz-actions, .biz-switch > label, .biz-head label { display: flex; width: 100%; align-items: center; }
   .biz-head label { flex: 1; min-width: 0; font-size: 0 !important; }
   .biz-root .biz-row select { margin-left: auto; min-width: 0; }
@@ -131,7 +138,7 @@
 @media print {
   @page { size: A4 landscape; margin: 10mm; }
   .biz-root { padding: 0; gap: 8px; print-color-adjust: exact; }
-  .biz-head .biz-actions, .biz-root .biz-choice, .biz-caption label, .biz-root .biz-actions, .biz-page button { display: none; }
+  .biz-head .biz-actions, .biz-root .biz-choice, .biz-caption label, .biz-root .biz-actions, .biz-page button, .biz-export-note { display: none; }
   .biz-scroll { overflow: visible; border: 0; }
   .biz-scroll :is(th,td), .biz-scroll thead th { min-width: 0; padding: 6px; white-space: normal; font-size: 10px; }
   .biz-scroll tr { break-inside: avoid; }

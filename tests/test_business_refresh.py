@@ -47,44 +47,119 @@ def source(tmp_path, monkeypatch):
 
     def fetch(*a, **kw):
         queries.append((a, kw))
-        return [line(10), line(11, doc=2, booked=date(2026, 3, 1), invoice_status=0)]
+        return [line(9, doc=3, booked=date(2026, 1, 1)), line(10), line(11, doc=2, booked=date(2026, 3, 1), invoice_status=0)]
     monkeypatch.setattr(live, "read_sales", fetch)
     return file, queries
 
 
-def test_read_pending_once_without_changing_approved_basis(source):
+def test_full_year_ignores_excel_and_reloads_all_months(source):
     file, queries = source
     before = load_report()
     data, status = live.refresh_if_due(before)
     assert status == "updated"
-    assert queries == [((2026, 3), dict(first_month=2, trust_certificate=False,
+    assert queries == [((2026, 3), dict(first_month=1, trust_certificate=False,
                                         unattended=True, timeout_seconds=18))]
-    assert data["report_id"] == before["report_id"] and data["months"] == before["months"]
-    assert data["asOf"] == before["asOf"]
-    assert data["provisionalAsOf"] == "07:30 ngày 01/03/2026"
-    assert [m["month"] for m in data["provisional"]] == [2, 3]
-    assert [m["issued"]["docs"] for m in data["provisional"]] == [1, 0]
-    assert not any("ref" in m or "ledger" in m for m in data["provisional"])
+    assert data["source"] == "bravo" and data["asOf"] == "07:30 ngày 01/03/2026"
+    assert set(data) == {"year", "asOf", "labels", "months", "source", "report_id"}
+    assert [m["month"] for m in data["months"]] == [1, 2, 3]
+    assert [m["issued"]["docs"] for m in data["months"]] == [1, 1, 0]
+    for month in data["months"]:
+        assert set(month) == {"month", "posted", "issued"}
+        assert set(month["posted"]["audit"]) == {"goods"}
+        assert month["posted"]["audit"]["goods"]["Đá"]["tonByUnit"] == {"cl": 1.25}
     assert live.refresh_if_due(load_report()) == (data, "current")
     assert len(queries) == 1
+    assert len(list(file.parent.glob("report.2026.*.json"))) == 1
     payload = json.loads(file.read_bytes())
-    for k, value in (("month", 1), ("ref", before["months"][0]["ref"]), ("ledger", {})):
+    for k, value in (("month", 2), ("ref", before["months"][0]["ref"]), ("ledger", {})):
         bad = deepcopy(payload)
-        bad["provisional"][0][k] = value
+        bad["months"][0][k] = value
         with pytest.raises(ValueError):
             parse_report(json.dumps(bad).encode())
+    payload["months"][0]["posted"]["audit"]["goods"]["Đá"]["tonByUnit"]["bt"] = 0.1
+    with pytest.raises(ValueError):
+        parse_report(json.dumps(payload).encode())
 
 
-def test_busy_disabled_and_scoped_period_skip_queries(source, monkeypatch):
+def test_no_seed_and_busy_or_disabled_reader(source, monkeypatch):
     file, queries = source
     data = load_report()
     with report_lock(file):
         assert live.refresh_if_due(data) == (data, "busy")
-    assert live.refresh_if_due(dict(data, year=2025))[1] == "year"
-    assert live.refresh_if_due(dict(data, months=data["months"] * 3))[1] == "closed"
+    file.unlink()
+    data, status = live.refresh_if_due(None)
+    assert status == "updated" and load_report() == data
     monkeypatch.delenv("DASHBOARD_BRAVO_REFRESH_MINUTES")
     assert live.refresh_if_due(data) == (data, None)
-    assert not queries
+    assert len(queries) == 1
+
+
+def test_old_snapshot_never_serves_excel_even_on_failure(source, monkeypatch):
+    before = load_report()
+    january = before["months"][0]
+    january["ref"]["net"] = 999999
+    january["posted"]["byCode"]["002"] = {"cl": [75, 6], "c5": [25, 2]}
+    january["posted"]["audit"]["evidence"] = [{"label": "private"}]
+    before["provisional"] = [dict(january, month=2)]
+    before["provisionalAsOf"] = "07:10 ngày 01/03/2026"
+    result = live.dashboard_report(before)
+    assert result["asOf"] == before["provisionalAsOf"]
+    assert [m["month"] for m in result["months"]] == [1, 2]
+    posted = result["months"][0]["posted"]
+    assert posted["net"] == 100 and posted["byCode"] == {"002": {"cl": [100, 8]}}
+    assert set(posted["audit"]) == {"goods"}
+    assert set(result["months"][0]) == {"month", "posted", "issued"}
+    assert "private" not in json.dumps(result)
+    assert "c5" in january["posted"]["byCode"]["002"]
+
+
+def test_complete_year_is_reread_even_when_every_month_has_a_baseline(source, monkeypatch):
+    previous, status = live.refresh_if_due(load_report())
+    assert status == "updated"
+    data = json.loads(source[0].read_bytes())
+    data["asOf"] = "06:30 ngày 01/03/2026"
+    save_report(source[0], data)
+    rows = [line(1, booked=date(2026, 1, 1), subtotal=90, amount=90, gross=98),
+            line(2, doc=2), line(3, doc=3, booked=date(2026, 3, 1))]
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: rows)
+    data, status = live.refresh_if_due(load_report())
+    assert status == "updated"
+    assert previous["report_id"] != data["report_id"]
+    assert data["months"][0]["posted"]["net"] == 90
+
+
+def test_year_transition_without_excel(source, monkeypatch):
+    previous = load_report()
+    class NewYear(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2027, 1, 3, 14, 0, tzinfo=tz)
+    monkeypatch.setattr(live, "datetime", NewYear)
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: [])
+    assert live.refresh_if_due(previous) == (previous, "year")
+    assert previous == load_report()
+    live._retry_after.clear()
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: [line(1, booked=date(2027, 1, 3))])
+    result, status = live.refresh_if_due(previous)
+    assert status == "updated" and result["year"] == 2027 and len(result["months"]) == 1
+
+
+def test_cancelled_document_requires_two_consistent_reads(source, monkeypatch):
+    first = [line(1, booked=date(2026, 1, 1)), line(2, doc=2, booked=date(2026, 1, 1))]
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: first)
+    data, status = live.refresh_if_due(load_report())
+    assert status == "updated" and data["months"][0]["posted"]["docs"] == 2
+    data.pop("report_id")
+    data["asOf"] = "06:30 ngày 01/03/2026"
+    save_report(source[0], data)
+    current = load_report()
+    attempts = iter([first[:1], first, first[:1], first[:1]])
+    monkeypatch.setattr(live, "read_sales", lambda *a, **kw: next(attempts))
+    assert live.refresh_if_due(current) == (current, "failed")
+    assert load_report() == current
+    live._retry_after.clear()
+    result, status = live.refresh_if_due(current)
+    assert status == "updated" and result["months"][0]["posted"]["docs"] == 1
 
 
 @pytest.mark.parametrize("reason", ["timeout", "truncated", "gap", "out_of_scope", "bad_totals", "write"])
@@ -92,7 +167,7 @@ def test_failure_does_not_rewrite_or_retry_immediately(source, monkeypatch, capl
     file, queries = source
     assert live.refresh_if_due(load_report())[1] == "updated"
     data = json.loads(file.read_bytes())
-    data.pop("provisionalAsOf")
+    data["asOf"] = "06:30 ngày 01/03/2026"
     save_report(file, data)
     before = file.read_bytes()
     current = load_report()
@@ -105,9 +180,9 @@ def test_failure_does_not_rewrite_or_retry_immediately(source, monkeypatch, capl
         if reason == "timeout":
             fail()
         return {"truncated": [], "gap": [line(1, booked=date(2026, 3, 1))],
-                "out_of_scope": [line(1, booked=date(2026, 1, 1))],
-                "bad_totals": [line(1, amount=22)],
-                "write": [line(1), line(2, doc=2, booked=date(2026, 3, 1))]}[reason]
+                "out_of_scope": [line(1, booked=date(2026, 4, 1))],
+                "bad_totals": [line(1, amount=22, booked=date(2026, 1, 1))],
+                "write": [line(3, doc=3, booked=date(2026, 1, 1)), line(1), line(2, doc=2, booked=date(2026, 3, 1))]}[reason]
 
     monkeypatch.setattr(live, "read_sales", read)
     if reason == "write":

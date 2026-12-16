@@ -5,14 +5,16 @@ The browser is offline and no service, TOS or Bravo connection is needed.
 """
 import argparse
 from contextlib import contextmanager
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from backend.main import app
 from backend.control_store import ControlStore
 from backend.business_data import load_report
+from backend.business_refresh import dashboard_report
 
 
 def session(store, admin, name, role):
@@ -51,19 +54,21 @@ def fixture(folder):
 
 
 def test_views(client, first, second, viewer, channel, output):
-    report = load_report()
+    report = dashboard_report(load_report())
     net = sum(m["posted"]["net"] for m in report["months"])
     dist = (ROOT / "frontend/dist").resolve()
-    errors, unexpected = [], []
+    errors, unexpected, exports = [], [], []
 
     def serve(route):
         request = route.request
         url = urlparse(request.url)
         if url.netloc == "dashboard.test":
-            if url.path in ("/api/auth/me", "/api/business/report") or url.path.startswith("/api/business/adjustments"):
-                res = client.request(request.method, url.path, content=request.post_data_buffer,
+            if url.path == "/api/auth/me" or url.path.startswith("/api/business/"):
+                res = client.request(request.method, url.path, params=parse_qs(url.query), content=request.post_data_buffer,
                                      headers={k: v for k, v in request.headers.items() if k in ("authorization","content-type")})
-                return route.fulfill(status=res.status_code, json=res.json())
+                if url.path == "/api/business/export":
+                    exports.append(parse_qs(url.query))
+                return route.fulfill(status=res.status_code, body=res.content, content_type=res.headers["content-type"])
             if not url.path.startswith("/api/"):
                 file = (dist / (url.path.lstrip("/") or "index.html")).resolve()
                 if file.is_relative_to(dist) and file.is_file():
@@ -89,7 +94,30 @@ def test_views(client, first, second, viewer, channel, output):
             expect(page.locator(".biz-metric strong").first).to_have_text(f"{net:,}".replace(",", "."))
             return page
 
+        def workbook(page, month, mode):
+            with page.expect_download(timeout=15000) as event:
+                page.get_by_role("button", name="Xuất Excel", exact=True).click()
+            assert event.value.suggested_filename.endswith(".xlsx")
+            assert exports[-1] == {"mode": [mode], "month": [str(month)], "report_id": [report["report_id"]]}
+            with event.value.path().open("rb") as file:
+                book = load_workbook(file, read_only=True, data_only=True)
+                try:
+                    selected = [m for m in report["months"] if not month or m["month"] == month]
+                    assert book.sheetnames == [title for m in selected for title in
+                                               (f"T{m['month']:02d}.{report['year']}", f"SL {m['month']:02d}")]
+                    for m in selected:
+                        sheet = book[f"T{m['month']:02d}.{report['year']}"]
+                        cumulative = sum(p[mode]["net"] for p in report["months"] if p["month"] <= m["month"])
+                        assert Decimal(str(sheet["G8"].value)) * 1000 == m[mode]["net"]
+                        assert Decimal(str(sheet["L8"].value)) * 1000 == cumulative
+                finally:
+                    book.close()
+
         page = visit(first)
+        expect(page.locator(".biz-head select option")).to_have_count(len(report["months"])+1)
+        expect(page.locator(".biz-bars button")).to_have_count(len(report["months"]))
+        expect(page.get_by_role("button", name="Đối chiếu", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="Kỳ chưa có Excel", exact=True)).to_have_count(0)
         snapshot(page, "doanh-thu")
         expect(page.locator('.top-nav a[href="#business"]')).to_have_attribute("aria-current","page")
         page.locator(".biz-bars button").first.click()
@@ -102,39 +130,35 @@ def test_views(client, first, second, viewer, channel, output):
         page.locator(".biz-switch select").select_option("issued")
         expected = sum(m["issued"]["net"] for m in report["months"])
         expect(page.locator(".biz-metric strong").first).to_have_text(f"{expected:,}".replace(",", "."))
-        page.locator(".biz-switch select").select_option("posted")
-        if report.get("provisional"):
-            latest = report["provisional"][-1]
-            page.locator(".biz-head select").select_option("1")
-            page.get_by_role("button", name="Kỳ chưa có Excel", exact=True).click()
-            expect(page.locator(".biz-head select")).to_have_value("")
-            expect(page.locator(".biz-metric strong").first).to_have_text(
-                f"{sum(m['posted']['net'] for m in report['provisional']):,}".replace(",", "."))
-            snapshot(page, "bravo-tam-tinh")
-            page.locator(".biz-head select").select_option(str(latest["month"]))
-            for mode in ("issued", "posted"):
-                page.locator(".biz-switch select").select_option(mode)
-                expected = f"{latest[mode]['net']:,}".replace(",", ".")
-                expect(page.locator(".biz-metric strong").first).to_have_text(expected)
-            page.locator(".biz-switch").get_by_role("button", name="Sản lượng", exact=True).click()
-            expect(page.locator(".biz-head select")).to_have_value("1")
-            page.locator(".biz-head select").select_option("")
-            page.get_by_role("button", name="Theo hóa đơn Bravo", exact=True).click()
-            expect(page.locator(".biz-note").first).to_contain_text("Tấn dịch vụ")
-            snapshot(page, "tan-hoa-don")
+        latest = report["months"][-1]
+        page.locator(".biz-head select").select_option(str(latest["month"]))
+        for mode in ("issued", "posted"):
+            page.locator(".biz-switch select").select_option(mode)
+            expected = f"{latest[mode]['net']:,}".replace(",", ".")
+            expect(page.locator(".biz-metric strong").first).to_have_text(expected)
+            if mode == "issued":
+                workbook(page, latest["month"], mode)
+        page.locator(".biz-switch").get_by_role("button", name="Sản lượng", exact=True).click()
+        expect(page.locator(".biz-head select")).to_have_value(str(latest["month"]))
+        page.locator(".biz-head select").select_option("")
+        page.get_by_role("button", name="Theo hóa đơn Bravo", exact=True).click()
+        expect(page.locator(".biz-note").first).to_contain_text("Tấn dịch vụ")
+        snapshot(page, "tan-hoa-don")
+        if page.get_by_role("button", name="Xuất CSV").is_enabled():
             with page.expect_download() as event:
                 page.get_by_role("button", name="Xuất CSV").click()
             content = event.value.path().read_text(encoding="utf-8-sig")
-            assert "Tấn dịch vụ" in content and "Thiếu mặt hàng" in content
-        tabs = ["Sản lượng", "Đối chiếu", "Doanh thu", "Điều chỉnh"]
-        if report.get("provisional"):
-            tabs.insert(1, "Kỳ chưa có Excel")
-        for tab in tabs:
+            assert "Tấn dịch vụ" in content
+            if any(g.get("tonBreakdown") for m in report["months"] for g in m["posted"]["audit"]["goods"].values()):
+                assert "Thiếu mặt hàng" in content
+        for tab in ("Sản lượng", "Doanh thu", "Điều chỉnh"):
             page.locator(".biz-switch").get_by_role("button", name=tab).click()
             if tab != "Điều chỉnh":
                 for selector in page.locator(".biz-block .biz-choice button").all():
                     selector.click()
                     expect(page.locator(".biz-caption h2")).to_contain_text(selector.inner_text())
+                    for text in ("Đối chiếu", "Chênh gốc", "Excel trước VAT", "chưa có Excel"):
+                        expect(page.locator(".biz-root")).not_to_contain_text(text)
             for width in (320,390,768,1100,1440):
                 page.set_viewport_size({"width":width,"height":900})
                 page.wait_for_function("""() => {
@@ -166,10 +190,11 @@ def test_views(client, first, second, viewer, channel, output):
         expect(reader.locator(".biz-switch").get_by_role("button",name="Điều chỉnh")).to_have_count(0)
         expect(reader.locator(".biz-metric strong").nth(2)).to_have_text(f"{net+1200:,}".replace(",", "."))
         assert "QA-only" not in reader.locator("body").inner_text()
+        workbook(reader, 0, "posted")  # Export stays on the original invoice figures after approval.
         browser.close()
     assert not errors, errors
     assert not unexpected, unexpected
-    print("OK business report, CSV, scope, signed adjustment and separate review", report["year"], len(report["months"]))
+    print("OK business report, CSV, Excel, scope, signed adjustment and separate review", report["year"], len(report["months"]))
 
 
 if __name__ == "__main__":

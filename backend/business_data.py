@@ -1,4 +1,4 @@
-"""Validate the private Bravo/Excel aggregate snapshot before serving it.
+"""Validate native Bravo aggregates and the separate offline review format.
 
 The offline exporter uses the same checks without importing the web stack.
 Only the snapshot contract is accepted, never source rows or credentials.
@@ -83,15 +83,42 @@ def _audit(stats, codes):
     _quantity(audit["weight"])
     _check(audit["weightEqual"] <= audit["weightCompared"] <= audit["weights"])
     _check(audit["c5"] <= audit["matched"])
+    _goods(stats)
+    _check(isinstance(audit["shifts"], list) and isinstance(audit.get("evidence", []), list))
+    for shift in audit["shifts"]:
+        _fields(shift, "unit source target net lines sheet row")
+        _check(shift["unit"] in UNITS and shift["source"] in codes and shift["target"] in codes)
+        _text(shift["sheet"], 31)
+        _integer(shift["row"], 1)
+        _integer(shift["lines"], 1)
+        _integer(shift["net"])
+    for item in audit.get("evidence", []):
+        _fields(item, "metric label amount")
+        _check(item["metric"] in {"net", "vat"})
+        _integer(item["amount"])
+        _text(item["label"], 512)
+
+
+def _goods(stats):
+    audit = stats["audit"]
     classified = set()
     for name, item in audit["goods"].items():
         _text(name, empty=True)  # An empty commodity is a valid, unclassified group.
         _check(name not in {"__proto__", "prototype", "constructor"})
-        _fields(item, "net vat lines tonQty", "tonBreakdown")
+        _fields(item, "net vat lines tonQty", "tonBreakdown tonByUnit")
         _integer(item["lines"], 1)
         _integer(item["net"])
         _integer(item["vat"])
         _quantity(item["tonQty"])
+        if "tonByUnit" in item:
+            units = item["tonByUnit"]
+            _check(units.keys() <= {"cl", "bt", "vp", "other"})
+            _check(bool(units) == (item["tonQty"] is not None))
+            for qty in units.values():
+                _check(qty is not None)
+                _quantity(qty)
+            _check(math.isclose(math.fsum(units.values()), item["tonQty"] or 0,
+                                abs_tol=1e-7, rel_tol=1e-14))
         classified.add("tonBreakdown" in item)
         if "tonBreakdown" in item:
             parts = item["tonBreakdown"]
@@ -115,31 +142,20 @@ def _audit(stats, codes):
                         stats["tonQty"], abs_tol=1e-7, rel_tol=1e-14))
     for key in ("net", "vat", "lines"):
         _check(stats[key] == sum(g[key] for g in audit["goods"].values()))
-    _check(isinstance(audit["shifts"], list) and isinstance(audit.get("evidence", []), list))
-    for shift in audit["shifts"]:
-        _fields(shift, "unit source target net lines sheet row")
-        _check(shift["unit"] in UNITS and shift["source"] in codes and shift["target"] in codes)
-        _text(shift["sheet"], 31)
-        _integer(shift["row"], 1)
-        _integer(shift["lines"], 1)
-        _integer(shift["net"])
-    for item in audit.get("evidence", []):
-        _fields(item, "metric label amount")
-        _check(item["metric"] in {"net", "vat"})
-        _integer(item["amount"])
-        _text(item["label"], 512)
 
 
-def _stats(stats, codes):
-    counts = "docs lines unknown unmapped adjustments nonzero mapped repeatTons repeatCont candidates taxMismatch"
-    _fields(stats, f"{counts} net vat tonQty candidateNet byCode audit")
+def _stats(stats, codes, *, native=False):
+    counts = "docs lines unknown unmapped adjustments nonzero mapped repeatTons repeatCont taxMismatch"
+    if not native:
+        counts += " candidates"
+    _fields(stats, f"{counts} net vat tonQty byCode audit" + ("" if native else " candidateNet"))
     for key in counts.split():
         _integer(stats[key], 0)
-    for key in ("net", "vat", "candidateNet"):
+    for key in (("net", "vat") if native else ("net", "vat", "candidateNet")):
         _integer(stats[key])
     _check(stats["docs"] <= stats["lines"] and stats["mapped"] <= stats["nonzero"] <= stats["lines"])
     _check(stats["unmapped"] <= stats["unknown"] <= stats["lines"])
-    _check(max(stats[k] for k in ("adjustments", "repeatTons", "repeatCont", "candidates", "taxMismatch"))
+    _check(max(stats.get(k, 0) for k in ("adjustments", "repeatTons", "repeatCont", "candidates", "taxMismatch"))
            <= stats["docs"])
     _check(stats["tonQty"] is not None)
     _quantity(stats["tonQty"])
@@ -147,6 +163,7 @@ def _stats(stats, codes):
     for code, units in stats["byCode"].items():
         _check(code in codes or code == "?")
         _check(units and units.keys() <= UNITS | {"other"})
+        _check(not native or "c5" not in units)
         for unit, pair in units.items():
             _check(isinstance(pair, list) and len(pair) == 2)
             _integer(pair[0])
@@ -155,8 +172,12 @@ def _stats(stats, codes):
             vat += pair[1]
             if unit == "c5":
                 c5 += pair[0]
-    _check((net, vat, c5) == (stats["net"], stats["vat"], stats["candidateNet"]))
-    _audit(stats, codes)
+    _check((net, vat, c5) == (stats["net"], stats["vat"], stats.get("candidateNet", 0)))
+    if native:
+        _fields(stats["audit"], "goods")
+        _goods(stats)
+    else:
+        _audit(stats, codes)
 
 
 def _diagnostics(diag, month):
@@ -206,11 +227,12 @@ def _ledger(ledger):
 
 
 def parse_report(payload: bytes) -> dict:
-    """Accept only the aggregate JSON generated by scripts.bravo_revenue."""
+    """Validate before using a private aggregate or replacing a last known good file."""
     _check(0 < len(payload) <= MAX_BYTES)
     try:
         report = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=_object)
-        _fields(report, "year asOf labels months", "provisional provisionalAsOf")
+        native = report.get("source") == "bravo"
+        _fields(report, "year asOf labels months", "source" if native else "provisional provisionalAsOf")
         year, months, codes = report["year"], report["months"], report["labels"].keys()
         _integer(year, 1000)
         _check(year <= 9999 and codes and isinstance(months, list) and 1 <= len(months) <= 12)
@@ -223,6 +245,16 @@ def parse_report(payload: bytes) -> dict:
         provisional = report.get("provisional", [])
         _check(isinstance(provisional, list) and len(months) + len(provisional) <= 12)
         for number, month in enumerate(months + provisional, 1):
+            if native:
+                _fields(month, "month posted issued")
+                _integer(month["month"])
+                _check(number == month["month"])
+                for key in ("posted", "issued"):
+                    _stats(month[key], codes, native=True)
+                _check(month["posted"]["docs"] > 0)
+                for key in ("docs", "lines"):
+                    _check(month["issued"][key] <= month["posted"][key])
+                continue
             if number <= len(months):
                 _fields(month, "month ref posted issued excluded c5Count diag", "ledger")
                 _reference(month["ref"], codes, year, number)
@@ -260,8 +292,14 @@ def report_path():
     return Path(state).with_name(DEFAULT_PATH.name) if state else DEFAULT_PATH
 
 
+def report_digest(data):
+    encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def load_report() -> dict:
-    """Adjustments apply to the compared period only, independent of later invoices."""
+    """Read either private format. The UI only consumes the Bravo projection."""
     if __package__:
         from .control_store import ControlError
     else:
@@ -274,9 +312,7 @@ def load_report() -> dict:
         with path.open("rb") as handle:
             report = parse_report(handle.read(MAX_BYTES + 1))
         canonical = {k: report[k] for k in ("year", "labels", "months")}
-        encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, allow_nan=False,
-                             separators=(",", ":")).encode("utf-8")
-        report["report_id"] = hashlib.sha256(encoded).hexdigest()
+        report["report_id"] = report_digest(canonical)
         return report
     except FileNotFoundError:
         raise ControlError(503, "BUSINESS_REPORT_MISSING",

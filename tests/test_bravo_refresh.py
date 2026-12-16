@@ -38,7 +38,7 @@ def report(sales):
 
 @pytest.fixture
 def output(tmp_path, monkeypatch):
-    target = tmp_path / "private" / "data.json"
+    target = tmp_path / "outputs" / "bravo-revenue" / "business-review.json"
     monkeypatch.setenv("DASHBOARD_BUSINESS_FILE", str(target))
     monkeypatch.setattr(run, "ROOT", tmp_path)
     # No test should ever reach the real reader, even with a developer's env.
@@ -165,7 +165,7 @@ def test_excel_changed_during_read_keeps_old_report(report, sales, output, monke
 
 
 def test_bad_previous_and_conflicting_archive_are_preserved(report, output, monkeypatch):
-    output.parent.mkdir()
+    output.parent.mkdir(parents=True)
     output.write_bytes(b"invalid")
     monkeypatch.setattr(run, "build_report", lambda *a, **kw: pytest.fail("unneeded read"))
     assert refresh.main(["--year", "2026"]) == 1

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from backend.business_data import MAX_BYTES, TIME_FORMAT, parse_report, report_path
+from backend.business_data import MAX_BYTES, TIME_FORMAT, parse_report
 from backend.business_files import RefreshError, report_lock as _lock
 from . import run
 from .export_dashboard import save
@@ -87,11 +87,11 @@ def refresh(folder: Path, year: int, output: Path, *, trust_certificate=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Cập nhật một lần báo cáo Kinh doanh nội bộ.")
+    parser = argparse.ArgumentParser(description="Cập nhật bản đối chiếu ngoại tuyến của Phòng Kinh doanh.")
     parser.add_argument("--year", required=True, type=int)
     parser.add_argument("--folder", type=Path, default=run.ROOT / "Báo cáo cho phòng kinh doanh")
     parser.add_argument("--json-output", type=Path,
-                        default=report_path())
+                        default=run.ROOT / "outputs" / "bravo-revenue" / "business-review.json")
     parser.add_argument("--trust-certificate", action="store_true",
                         help="Bỏ xác minh chứng chỉ máy chủ trong lần chạy này.")
     args = parser.parse_args(argv)

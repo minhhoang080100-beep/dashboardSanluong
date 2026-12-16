@@ -15,7 +15,7 @@ _SELECT = """
            a.created_by, a.created_by_name, a.created_at, COALESCE(d.status,'pending') AS status,
            d.reviewed_by, d.reviewed_by_name, d.reviewed_at, COALESCE(d.note,'') AS note
     FROM business_adjustments a LEFT JOIN business_decisions d ON d.adjustment_id=a.id
-    WHERE a.report_id=?
+    WHERE a.report_id IN ({keys})
 """
 
 
@@ -27,8 +27,22 @@ def _validate_report_id(report_id):
 
 def _actor(store, db, user, report_id):
     actor = require_scope(store._actor(db, user, admin=True), "all")
-    _validate_report_id(report_id)
+    _keys(report_id)
     return actor
+
+
+def _keys(scope):
+    keys = scope if isinstance(scope, tuple) else (scope,)
+    if not 1 <= len(keys) <= 12:
+        raise ControlError(422, "INVALID_BUSINESS_REPORT", "Kỳ báo cáo không hợp lệ.")
+    for key in keys:
+        _validate_report_id(key)
+    return keys
+
+
+def _select(scope):
+    keys = _keys(scope)
+    return _SELECT.format(keys=",".join("?" for _ in keys)), keys
 
 
 def _text(value, label, *, limit=1000, required=True):
@@ -47,7 +61,8 @@ def _view(row):
 
 
 def _get(db, report_id, adjustment_id):
-    row = db.execute(_SELECT + " AND a.id=?", (report_id, adjustment_id)).fetchone()
+    query, keys = _select(report_id)
+    row = db.execute(query + " AND a.id=?", (*keys, adjustment_id)).fetchone()
     if row is None:
         raise ControlError(404, "ADJUSTMENT_NOT_FOUND", "Không tìm thấy đề xuất trong báo cáo.")
     return _view(row)
@@ -57,22 +72,25 @@ def list_adjustments(store: ControlStore, user: dict, report_id: str) -> list[di
     with store._db() as db:
         db.execute("BEGIN")
         _actor(store, db, user, report_id)
-        return [_view(r) for r in db.execute(_SELECT + " ORDER BY a.id DESC", (report_id,))]
+        query, keys = _select(report_id)
+        return [_view(r) for r in db.execute(query + " ORDER BY a.id DESC", keys)]
 
 
 def approved_amounts(store: ControlStore, report_id: str) -> list[dict]:
     """Internal projection for an already authorized report. No review or identity data."""
-    _validate_report_id(report_id)
+    keys = _keys(report_id)
+    placeholders = ",".join("?" for _ in keys)
     with store._db() as db:
-        return [dict(row) for row in db.execute("""
+        return [dict(row) for row in db.execute(f"""
             SELECT a.month,a.category,a.net,a.vat
             FROM business_adjustments a JOIN business_decisions d ON d.adjustment_id=a.id
-            WHERE a.report_id=? AND d.status='approved' ORDER BY a.id
-        """, (report_id,))]
+            WHERE a.report_id IN ({placeholders}) AND d.status='approved' ORDER BY a.id
+        """, keys)]
 
 
 def create_adjustment(store: ControlStore, user: dict, report_id: str, *, month: int, category: str,
                       net: int, vat: int, reason: str, reference: str) -> dict:
+    _validate_report_id(report_id)
     with store._db(write=True) as db:
         actor = _actor(store, db, user, report_id)
         if type(month) is not int or not 1 <= month <= 12:

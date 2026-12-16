@@ -14,7 +14,7 @@ LEGACY_COMMAND = 'CMD ["python", "-m", "corporate_api.service"]'
 API_COMMAND = ('CMD ["python", "-m", "uvicorn", "corporate_api.app:app", '
                '"--host", "0.0.0.0", "--port", "8000", "--no-access-log"]')
 DASHBOARD_ONLY = {
-    'COPY business_api.py business_data.py business_adjustments.py business_refresh.py business_files.py ./',
+    'COPY business_api.py business_data.py business_adjustments.py business_refresh.py business_files.py business_export.py ./',
     'COPY bravo ./bravo',
 }
 

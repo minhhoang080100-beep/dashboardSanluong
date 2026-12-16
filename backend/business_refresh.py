@@ -1,8 +1,4 @@
-"""Refresh just the unpaired months on an authenticated dashboard read.
-
-The Excel reference, its related diagnostics and all adjustment inputs are
-immutable here. A complete local import advances the comparison period.
-"""
+"""Refresh the Vietnam calendar year straight from posted Bravo invoices."""
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -10,17 +6,19 @@ import os
 import time
 
 if __package__:
-    from .business_data import TIME_FORMAT, load_report, parse_report, report_path
+    from .business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
     from .business_files import RefreshError, report_lock, save
     from .bravo.model import CATEGORIES, pending_months
     from .bravo.reconcile import reconcile
     from .bravo.source import read_sales
+    from .control_store import ControlError
 else:
-    from business_data import TIME_FORMAT, load_report, parse_report, report_path
+    from business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
     from business_files import RefreshError, report_lock, save
     from bravo.model import CATEGORIES, pending_months
     from bravo.reconcile import reconcile
     from bravo.source import read_sales
+    from control_store import ControlError
 
 
 VIETNAM = timezone(timedelta(hours=7))
@@ -28,36 +26,80 @@ _log = logging.getLogger(__name__)
 _retry_after = {}
 
 
-def _read_pending(base, now):
-    start = len(base["months"]) + 1
-    last = now.month
-    if base["labels"] != CATEGORIES:
-        raise ValueError("Danh mục chưa khớp bản đối chiếu.")
-    rows = read_sales(base["year"], last, first_month=start, unattended=True,
+def _bravo_stats(stats):
+    # A legacy file may have allocated Cửa Lò revenue to C5 by a workbook
+    # amount match. Undo that split. Only native invoice fields leave the API.
+    by_code = {}
+    for code, units in stats["byCode"].items():
+        parts = units.copy()
+        if "c5" in parts:
+            extra = parts.pop("c5")
+            parts["cl"] = [a + b for a, b in zip(parts.get("cl", [0, 0]), extra)]
+        by_code[code] = parts
+    fields = ("docs", "lines", "net", "vat", "tonQty", "unknown", "unmapped", "adjustments",
+              "nonzero", "mapped", "repeatTons", "repeatCont", "taxMismatch")
+    return {k: stats[k] for k in fields} | {"byCode": by_code, "audit": {"goods": stats["audit"]["goods"]}}
+
+
+def _aggregate(year, as_of, months, labels):
+    return dict(source="bravo", year=year, asOf=as_of, labels=labels,
+                months=[dict(month=m["month"], posted=_bravo_stats(m["posted"]),
+                             issued=_bravo_stats(m["issued"])) for m in months])
+
+
+def dashboard_report(report):
+    """Use only the invoice section of a legacy file, also during SQL outages."""
+    if report.get("source") == "bravo":
+        return report
+    current = _aggregate(report["year"], report.get("provisionalAsOf", report["asOf"]),
+                         report["months"] + report.get("provisional", []), report["labels"])
+    current["report_id"] = report_digest({k: current[k] for k in ("year", "labels", "months")})
+    return current
+
+
+def _existing():
+    try:
+        return load_report()
+    except ControlError as exc:
+        if exc.code == "BUSINESS_REPORT_MISSING":
+            return None
+        raise
+
+
+def _read_year(now):
+    rows = read_sales(now.year, now.month, first_month=1, unattended=True,
                       trust_certificate=os.getenv("BRAVO_TRUST_CERTIFICATE") == "1",
                       timeout_seconds=18)
-    recent = pending_months(rows, base["year"], start, last)
-    previous = base.get("provisional", [])
-    if len(recent) < len(previous) or any(
-        new["posted"][name] < old["posted"][name]
-        for old, new in zip(previous, recent) for name in ("docs", "lines")
-    ):
-        raise ValueError("Số chứng từ hoặc dòng tạm tính giảm.")
-    reconcile(rows, None, {"months": [], "provisional": recent})
-    candidate = {k: v for k, v in base.items() if k != "report_id"}
-    candidate.update(provisional=recent, provisionalAsOf=now.strftime(TIME_FORMAT))
-    text = json.dumps(candidate, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    parse_report(text.encode("utf-8"))
-    return text
+    months = pending_months(rows, now.year, 1, now.month)
+    if not months:
+        return None
+    reconcile(rows, None, {"months": months})
+    return _aggregate(now.year, now.strftime(TIME_FORMAT), months, CATEGORIES)
 
 
-def _due(base, now, interval):
-    previous = datetime.strptime(base.get("provisionalAsOf", base["asOf"]), TIME_FORMAT)
-    return now >= previous.replace(tzinfo=VIETNAM) + timedelta(minutes=interval)
+def _candidate(base, now):
+    candidate = _read_year(now)
+    if candidate is None:
+        if base and base["year"] < now.year:
+            return None
+        raise ValueError("Bravo chưa trả chứng từ.")
+    if base and base["year"] == now.year:
+        previous = base["months"] + base.get("provisional", [])
+        if len(candidate["months"]) < len(previous):
+            raise ValueError("Thiếu kỳ đã có chứng từ.")
+        # Posted invoices can be cancelled. Require a second consistent read
+        # of every month before accepting lower counts, never a missing month.
+        if any(new["posted"][key] < old["posted"][key]
+               for old, new in zip(previous, candidate["months"]) for key in ("docs", "lines")):
+            if _read_year(now) != candidate:
+                raise ValueError("Hai lần đọc Bravo cho kết quả khác nhau.")
+    payload = json.dumps(candidate, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    parse_report(payload.encode("utf-8"))
+    return payload
 
 
 def refresh_if_due(base):
-    """Return the last good data and a status code, never SQL errors or credentials."""
+    """Return a complete aggregate or the previous one and a safe failure status."""
     value = os.getenv("DASHBOARD_BRAVO_REFRESH_MINUTES", "").strip()
     if not value or value == "0":
         return base, None
@@ -67,28 +109,39 @@ def refresh_if_due(base):
         interval = int(value)
         if not 5 <= interval <= 1440 or path.suffix.lower() != ".json" or path.is_symlink():
             raise ValueError("Cấu hình cập nhật không đúng.")
-        if base["year"] != now.year:
-            return base, "year"
-        if len(base["months"]) >= now.month:
-            return base, "closed"
-        if not _due(base, now, interval):
-            return base, "current"
-        if time.monotonic() < _retry_after.get(path, 0):
+        if base and base["year"] > now.year:
             return base, "failed"
+        if base and base.get("source") == "bravo" and base["year"] == now.year:
+            last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
+            if last <= now < last + timedelta(minutes=interval):
+                return base, "current"
+        retry, status = _retry_after.get(path, (0, None))
+        if time.monotonic() < retry:
+            return base, status
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with report_lock(path):
-            current = load_report()
+            current = _existing()
             if current != base:
-                return current, "reloaded"
-            payload = _read_pending(current, now)
-            latest = load_report()
+                return current or base, "reloaded" if current else "failed"
+            payload = _candidate(current, now)
+            if payload is None:
+                _retry_after[path] = (time.monotonic() + interval * 60, "year")
+                return base, "year"
+            latest = _existing()
             if latest != current:
-                return latest, "reloaded"
+                return latest or base, "reloaded" if latest else "failed"
+            # Preserve the last file when converting a legacy installation or
+            # rolling into a new year. Never overwrite an existing archive.
+            if current and (current.get("source") != "bravo" or current["year"] != now.year):
+                archive = path.with_name(f"{path.stem}.{current['year']}.{current['report_id']}.json")
+                if not archive.exists() and not archive.is_symlink():
+                    save(archive, path.read_text(encoding="utf-8-sig"))
             save(path, payload)
             _retry_after.pop(path, None)
             return load_report(), "updated"
     except RefreshError:
         return base, "busy"
     except Exception as exc:
-        _retry_after[path] = time.monotonic() + 60
-        _log.warning("Bravo refresh failed (%s), retaining prior snapshot", type(exc).__name__)
+        _retry_after[path] = (time.monotonic() + 60, "failed")
+        _log.warning("Bravo refresh failed (%s), retaining prior aggregate", type(exc).__name__)
         return base, "failed"

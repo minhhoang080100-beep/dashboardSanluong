@@ -2,14 +2,14 @@
 
 Mở tệp `Doanh-thu-Bravo-2026.html` bằng Chrome hoặc Edge trên máy nội bộ. Tệp chứa kết quả tổng hợp tại thời điểm tạo. Người xem có thể lọc tháng, chọn phạm vi chứng từ, lọc đơn vị trong bảng khoản mục, xuất bảng đang xem thành CSV UTF-8 hoặc in. Dùng dấu chấm phẩy để phân cột nếu Excel hỏi khi nhập CSV.
 
-**Kỳ đối chiếu** chạy từ tháng 1 đến tháng cuối có đủ báo cáo của Phòng Kinh doanh. Bộ tệp hiện có đủ tháng 1–10/2026. Dashboard chính theo dõi riêng hóa đơn Bravo các tháng sau trong mục **Kỳ chưa có Excel**. HTML ngoại tuyến chỉ hiển thị kỳ đối chiếu. Giữ tệp HTML, JSON và CSV trong phạm vi nội bộ.
+**Kỳ đối chiếu ngoại tuyến** chạy từ tháng 1 đến tháng cuối có đủ báo cáo của Phòng Kinh doanh. Bộ tệp hiện có đủ tháng 1–10/2026. Các bảng Excel chỉ dùng để kiểm tra dữ liệu lịch sử và tham khảo bố cục xuất báo cáo. Giữ tệp HTML, JSON, XLSX và CSV trong phạm vi nội bộ.
 
 ## Tạo lại báo cáo
 
 Trên máy Windows có Python, Microsoft ODBC Driver 17 hoặc 18 và quyền đọc Bravo, chạy từ thư mục gốc dự án trong môi trường Python có `pyodbc`, `openpyxl` và `xlrd` phiên bản 2.0.2. Mặc định dùng driver 18 nếu chưa đặt `BRAVO_DRIVER` hoặc `DB_DRIVER`.
 
 ```powershell
-python -m scripts.bravo_revenue.run --json-output backend/.data/business-report.json
+python -m scripts.bravo_revenue.run --json-output outputs/bravo-revenue/business-review.json
 ```
 
 - Công cụ đọc tệp xlsx tổng hợp doanh thu và ba tệp xls về Cửa Lò, Bến Thủy, sản lượng trong `Báo cáo cho phòng kinh doanh`. Đóng hoặc lưu Excel sau khi tính lại công thức. Công cụ chỉ đọc kết quả đã lưu và giữ nguyên tệp gốc.
@@ -18,16 +18,7 @@ python -m scripts.bravo_revenue.run --json-output backend/.data/business-report.
 - Kết quả ở `outputs/bravo-revenue/Doanh-thu-Bravo-2026.html`. Dùng `--output-dir` để chọn thư mục đích khác. Chỉ ghi thay tệp đích cùng tên khi đã tạo được nội dung.
 - Dùng `--skip-diagnostics` khi chỉ có xlsx tổng hợp và cần kiểm tra riêng. Không dùng bản này để thay báo cáo đã có sổ nhập. Bộ đọc xls hỗ trợ 1–12 tháng theo mẫu năm 2026. Khi có thêm tháng, cần kiểm tra tên trang, tiêu đề kỳ, đơn vị và tổng cộng. Công cụ dừng khi trang mới có năm cũ hoặc thiếu dữ liệu bắt buộc.
 
-## Cập nhật tự động trên backend
-
-Muốn cập nhật khi người dùng mở báo cáo, triển khai backend cùng thư mục `bravo` và dùng vùng lưu riêng của dashboard. Chế độ này không đòi hỏi máy cá nhân đang chạy. Khi chưa bật, dashboard giữ cách đọc tệp nội bộ.
-
-1. Nạp một bản JSON tổng hợp đã kiểm tra vào ổ lưu của dịch vụ, cạnh `control.sqlite3` hoặc theo `DASHBOARD_BUSINESS_FILE`. Tài khoản chạy backend cần đọc được tệp và tạo được tệp tạm trong cùng thư mục. Trên Railway, nếu ổ gắn ở `/data`, đặt `DASHBOARD_BUSINESS_FILE=/data/business-report.json`. Không đưa các sổ nhập, mật khẩu hoặc tệp tổng hợp vào Git, ảnh Docker hay frontend.
-2. Đặt các biến của tiến trình backend `BRAVO_SERVER` (máy chủ và cổng), `BRAVO_USER` và `BRAVO_PASSWORD` bằng kho bí mật của dịch vụ. Dùng tài khoản chỉ được đọc dữ liệu cần thiết. Giữ `BRAVO_TRUST_CERTIFICATE=0` và cấu hình tên máy chủ cùng chuỗi chứng chỉ đáng tin cậy. Giá trị `1` bỏ qua xác minh danh tính máy chủ, chỉ dùng cho phiên kiểm tra có kiểm soát.
-3. Đặt `DASHBOARD_BRAVO_REFRESH_MINUTES=30` để thử. Khoảng cách cho phép từ 5 đến 1.440 phút. Để trống hoặc đặt `0` để tắt. Trên Railway Free, dịch vụ có thể ngủ và không có Cron Jobs theo [tài liệu gói Free](https://docs.railway.com/pricing/free-plan). Lần mở hoặc tải lại mục Kinh doanh sau khi đến hạn sẽ truy vấn SQL. Nếu không có ai mở, tác vụ không chạy.
-4. Kiểm tra mốc giờ trên **Kỳ chưa có Excel**, so tổng trước VAT và số chứng từ đã hạch toán với Bravo. Truy vấn chỉ đọc các tháng sau kỳ Excel đến hết ngày hiện tại theo giờ Việt Nam. Báo cáo giữ nguyên các tháng đã đối chiếu và các điều chỉnh của kỳ đó. Khi sang năm cần nạp bản đối chiếu năm mới. Lỗi truy vấn, mất tháng, giảm số dòng hoặc sai tổng sẽ giữ bản gần nhất và hiển thị cảnh báo.
-
-Để cập nhật toàn bộ năm, bao gồm các tháng có Excel, dùng máy có đủ tệp nguồn. Có thể chạy lệnh dưới đây một lần hoặc đặt lịch trên máy chủ nội bộ đã cấp quyền. Truyền thông tin kết nối qua biến tiến trình như trên. Tác vụ dùng TLS có xác minh mặc định. Mã thoát `0` là thành công, `1` là lỗi. Tệp cũ được lưu tại thư mục `business-report.archive` cạnh tệp đích khi dữ liệu thay đổi. Kiểm tra dung lượng và thời gian lưu bản cũ theo quy định nội bộ.
+Để chạy lại đối chiếu ngoại tuyến không cần nhập mật khẩu tương tác, đặt thông tin Bravo trong môi trường riêng của tiến trình rồi chạy lệnh sau. Tệp mặc định là `outputs/bravo-revenue/business-review.json`. Khi cần đặt tệp khác, dùng `--json-output` và giữ riêng với tệp trực tuyến.
 
 ```powershell
 python -m scripts.bravo_revenue.refresh --year 2026
@@ -35,21 +26,22 @@ python -m scripts.bravo_revenue.refresh --year 2026
 
 ## Mục Kinh doanh trên dashboard
 
-Mở biểu tượng cặp tài liệu hoặc đường dẫn `/#business` sau khi đăng nhập. **Tải lại** lấy báo cáo và danh sách điều chỉnh, đồng thời kiểm tra kỳ tạm tính nếu đã bật chế độ tự cập nhật. Khi đã có tệp HTML từ bộ tạo báo cáo hiện tại, có thể dùng dữ liệu đã đọc mà không kết nối lại SQL.
+Đăng nhập và mở `/#business`. Các mục Doanh thu và Sản lượng sử dụng chứng từ Bravo của cùng kỳ, từ tháng 1 tới ngày đọc theo giờ Việt Nam. Có thể chọn tất cả các tháng hoặc một tháng, lọc chứng từ đã hạch toán hoặc chỉ hóa đơn đã phát hành.
 
-```powershell
-python -m scripts.bravo_revenue.export_dashboard --from-html outputs/bravo-revenue/Doanh-thu-Bravo-2026.html --json-output backend/.data/business-report.json
-```
+- **Xuất Excel** xuất hai trang cho mỗi tháng, gồm doanh thu theo khoản mục (nghìn đồng) và số tấn dịch vụ theo mặt hàng. Khi chọn một tháng, mỗi trang vẫn tính lũy kế từ đầu năm. Bến số 5 nằm trong Cửa Lò. Các khoản chưa phân bổ, tấn chưa rõ xí nghiệp và dòng thiếu lượng được hiển thị riêng. Không suy diễn hướng hàng, TEU hoặc tấn thông qua từ số lượng dịch vụ trên hóa đơn.
+- Tệp Excel chứa số gốc Bravo theo đúng phiên bản đang xem. Nếu số liệu đã đổi, tải lại trước khi xuất. **Xuất CSV** lấy toàn bộ bảng theo bộ lọc, kể cả các dòng ngoài trang. **In trang** in trang đang hiển thị.
+- **Điều chỉnh** áp dụng cho chứng từ đã hạch toán, không ghi vào Bravo. Người tạo được hủy đề nghị còn chờ, quản trị viên thứ hai duyệt hoặc từ chối. Các đề nghị gắn với tháng và cơ sở số liệu hạch toán tháng đó. Thay đổi ở tháng khác không làm mất hiệu lực. Khi tổng tiền theo khoản mục, số lượng chứng từ hoặc số dòng trong tháng thay đổi, cần rà soát lại. Lịch sử phiên bản cũ vẫn được giữ trong SQLite.
+- Quản trị viên cần đủ quyền ở cả hai xí nghiệp. Để cấp quyền chỉ đọc cho người xem hoặc quản lý có đủ hai xí nghiệp, đặt `DASHBOARD_BUSINESS_READER_IDS` thành danh sách ID nội bộ cách nhau bằng dấu phẩy. Kiểm tra ID khi chuyển cơ sở dữ liệu quản trị.
 
-Backend mặc định đọc `backend/.data/business-report.json`. Khi đặt tệp ngoài thư mục này, trỏ biến môi trường của tiến trình backend `DASHBOARD_BUSINESS_FILE` đến tệp JSON. Lưu bản tổng hợp bên ngoài thư mục web, tách khỏi mã nguồn. Khi triển khai, đưa tệp vào vùng lưu riêng của máy chủ và sao lưu cùng kỳ với cơ sở dữ liệu quản trị. Ảnh Docker và bản dựng frontend không kèm dữ liệu nội bộ.
+## Cấu hình đọc Bravo trên backend
 
-- Tài khoản quản trị có đủ hai xí nghiệp được xem và quản lý đề nghị. Để cho phép nhân viên chỉ đọc, đặt biến môi trường tiến trình `DASHBOARD_BUSINESS_READER_IDS` bằng danh sách ID tài khoản nội bộ cách nhau bởi dấu phẩy. Để trống nếu chưa phân công. Tài khoản cần có đủ hai xí nghiệp. Sau khi cập nhật cấu hình, khởi động lại backend và đăng nhập lại. Kiểm tra lại ID khi chuyển cơ sở dữ liệu quản trị.
-- Trong **Điều chỉnh**, chọn tháng và khoản mục. Nhập chênh lệch có dấu bằng đồng, chứng từ tham chiếu và lý do. Người tạo được hủy đề nghị chờ duyệt. Một quản trị viên khác duyệt hoặc từ chối. Đề nghị đã xử lý được giữ lại để kiểm tra. Nếu cần đảo khoản đã duyệt, tạo đề nghị ngược dấu và dẫn lại chứng từ.
-- Chỉ hai bảng theo tháng và theo khoản mục ở chế độ đã hạch toán cộng số đã duyệt vào các cột kết quả. Các bảng theo mặt hàng và đơn vị hiển thị số gốc do đề nghị chưa phân bổ xuống từng mặt hàng hoặc đơn vị. Sổ Excel, số liệu Bravo và cột chênh gốc giữ nguyên.
-- Mã bản đối chiếu dựa trên năm, danh mục và nội dung các tháng đã có Excel. Biến động của các tháng tạm tính và thời điểm đọc không làm thay đổi mã. Khi kỳ đối chiếu thay đổi, dashboard chỉ hiển thị đề nghị gắn với bản mới. Lịch sử bản cũ vẫn ở SQLite.
-- **Xuất CSV** lấy toàn bộ bảng theo bộ lọc. **In trang** in trang đang hiển thị. Cột tấn thông qua trong phần sản lượng lấy từ báo cáo Excel.
+1. Đặt `DASHBOARD_BUSINESS_FILE` ở thư mục riêng có quyền ghi, ví dụ `/data/business-report.json` trên Railway. Mặc định tệp nằm cạnh cơ sở dữ liệu quản trị. Không cần nạp tệp Excel hoặc JSON ban đầu.
+2. Dùng biến bí mật của backend `BRAVO_SERVER`, `BRAVO_USER`, `BRAVO_PASSWORD` và tài khoản chỉ đọc. Bật xác minh chứng chỉ bằng `BRAVO_TRUST_CERTIFICATE=0`. Giá trị 1 vẫn mã hóa nhưng bỏ kiểm tra danh tính máy chủ, chỉ dùng tạm khi đã được cho phép.
+3. Đặt `DASHBOARD_BRAVO_REFRESH_MINUTES=30`. Cho phép 5–1.440 phút. Để trống hoặc bằng 0 để tắt truy vấn tự động. Đây là thời gian tối thiểu giữa hai lần cập nhật khi người được cấp quyền mở hoặc tải lại báo cáo. Không có tác vụ chạy nền.
+4. Mỗi lần đến hạn, đọc lại toàn bộ năm. Nếu số chứng từ hoặc số dòng giảm, đọc thêm lần nữa và yêu cầu hai kết quả trùng nhau. Khi thiếu tháng đã có dữ liệu, sai tổng, mất kết nối hay lỗi ghi, giữ bản trước và thông báo trên giao diện. Nếu chưa có bản nào và truy vấn thất bại, API trả 503.
+5. Bản cũ được lưu riêng trước lần chuyển đổi đầu tiên và khi đổi năm. Khi sang năm, hệ thống tự thử lấy kỳ mới, vẫn hiển thị năm trước cùng cảnh báo nếu chưa có chứng từ. Khi đọc bản cũ chỉ phần tổng hợp Bravo được gửi đến trình duyệt, các tháng gộp thành một danh sách. Sao lưu và giới hạn quyền tiếp cận thư mục chứa các tệp này.
 
-## Cách kiểm tra trước khi chốt kỳ
+## Kiểm tra ngoại tuyến trước khi chốt kỳ
 
 1. Mở **Từng tháng** để xem chênh gốc. Mở **Phân tích chênh lệch** để đọc căn cứ cho từng giả thuyết. Bảng chỉ hiện khi có đủ dấu hiệu trong kỳ đã chọn. Chênh lệch mô phỏng không thay đổi số gốc hay số trong tệp CSV của các bảng.
 2. Trong **Ba nguồn**, so Bravo, sổ nhập và Excel tổng hợp. Tiền trước VAT trong sổ nhập là ước tính từ thuế suất từng cột. Nếu thiếu phân bổ cho dòng có tiền, tổng tương ứng để trống. **Dòng cần xem** chỉ ra sổ, trang và dòng để đối chiếu. Kiểm tra cả các cột thiếu số hóa đơn.

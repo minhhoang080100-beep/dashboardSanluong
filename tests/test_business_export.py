@@ -1,0 +1,121 @@
+"""Exercise the downloadable Bravo workbook without any external template."""
+from copy import deepcopy
+from decimal import Decimal
+from io import BytesIO
+
+from openpyxl import load_workbook
+import pytest
+
+from backend.business_export import export_report
+
+
+def goods(tons, units, missing=0):
+    return dict(tonQty=tons, tonByUnit=units, tonBreakdown={"unknownQty": missing})
+
+
+def stats(codes, cargo):
+    pairs = [pair for units in codes.values() for pair in units.values()]
+    return {"net": sum(v for v, _ in pairs), "vat": sum(t for _, t in pairs),
+            "byCode": codes, "audit": {"goods": cargo}}
+
+
+@pytest.fixture
+def report():
+    first = stats({"002": {"cl": [1001, 80], "bt": [2707, 217], "c5": [1234, 99]},
+                   "005": {"vp": [1000, 80]}, "?": {"other": [222, 18]}},
+                  {"Đá": goods(12.345, {"cl": 10, "bt": 2.345}),
+                   "Than": goods(None, {}, missing=1), "Khác": goods(None, {}),
+                   "": goods(0, {"cl": 0})})
+    second = stats({"002": {"bt": [-11, -1]}, "005": {"vp": [0, 123]}},
+                   {"Đá": goods(2.124, {"bt": -1.1, "vp": 3, "other": .224}, missing=2),
+                    "": goods(None, {}, missing=1)})
+    issued = stats({"005": {"cl": [3210, 256]}}, {"Gỗ": goods(1.5, {"cl": 1.5})})
+    return {"year": 2028, "asOf": "16:10 ngày 18/02/2028", "labels": {"002": "Bốc xếp", "005": "Cầu bến"},
+            "months": [dict(month=1, posted=first, issued=issued),
+                       dict(month=2, posted=second, issued=stats({}, {}))]}
+
+
+def workbook(report, mode="posted", month=0):
+    return load_workbook(BytesIO(export_report(report, mode, month)))
+
+
+def dong(sheet, address):
+    return Decimal(str(sheet[address].value)) * 1000
+
+
+def cargo(sheet, name):
+    return next([c.value for c in row[2:]] for row in sheet.iter_rows(min_row=7) if row[1].value == name)
+
+
+def test_monthly_revenue_totals_retain_signs_and_all_accounts(report):
+    before = deepcopy(report)
+    book = workbook(report)
+    assert report == before
+    assert book.sheetnames == ["T01.2028", "SL 01", "T02.2028", "SL 02"]
+    sheet = book["T01.2028"]
+    assert sheet["A9"].value == "002"
+    assert sheet["B9"].value == "Bốc xếp"
+    assert sheet["C9"].value is None
+    assert [dong(sheet, cell) for cell in ("D9", "F9", "G9")] == [2235, 2707, 4942]
+    assert sheet["A11"].value == "?"
+    assert dong(sheet, "E11") == 222
+    assert dong(sheet, "G8") == 6164
+    assert dong(sheet, "G7") == 494
+    assert dong(sheet, "G6") == 6658
+    assert dong(sheet, "L6") == dong(sheet, "G6")
+    sheet = book["T02.2028"]
+    assert dong(sheet, "G8") == -11
+    assert dong(sheet, "G7") == 122
+    assert dong(sheet, "G6") == 111
+    assert dong(sheet, "C10") == 0
+    assert sheet["G11"].value is None
+    assert dong(sheet, "L8") == 6153
+    assert dong(sheet, "L6") == 6769
+    assert dong(sheet, "J11") == 222
+    assert sheet["D9"].number_format == "#,##0.000"
+
+
+def test_filtered_month_keeps_ytd_and_missing_tons_are_not_zeros(report):
+    book = workbook(report, month=2)
+    assert book.sheetnames == ["T02.2028", "SL 02"]
+    assert dong(book["T02.2028"], "L8") == 6153
+    sheet = book["SL 02"]
+    assert "DỊCH VỤ" in sheet["C1"].value
+    assert cargo(sheet, "Đá") == [None, -1.1, 2.124, 10, 1.245, 14.469, 3.224, 3.224, 2, 2]
+    assert cargo(sheet, "Than") == [None] * 9 + [1]
+    assert cargo(sheet, "Chưa xác định mặt hàng") == [None, None, None, 0, None, 0, None, None, 1, 1]
+    assert sheet["E6"].value == 2.124 and sheet["H6"].value == 14.469
+    assert sheet["K6"].value == 3 and sheet["L6"].value == 4
+    assert "Khác" not in [c.value for c in sheet["B"]]
+
+
+def test_issued_mode_uses_its_own_source_and_ignores_adjustments(report):
+    report["adjustments"] = [{"net": 2500, "reference": "do-not-include"}]
+    book = workbook(report, "issued")
+    assert dong(book["T01.2028"], "G8") == 3210
+    assert dong(book["T02.2028"], "G8") == 0
+    assert dong(book["T02.2028"], "L8") == 3210
+    assert book["SL 02"]["E6"].value is None
+    assert book["SL 02"]["H6"].value == 1.5
+    assert "đã phát hành" in book["SL 02"]["A3"].value
+    assert all("do-not-include" not in str(c.value) for s in book for row in s for c in row)
+
+
+def test_formula_like_names_and_older_records_are_safe(report):
+    report["labels"]["002"] = "=1+2"
+    report["months"][0]["posted"]["audit"]["goods"] = {
+        "=1+2": {"tonQty": 2}, "#N/A": {"tonQty": 0}, "@cargo": {"tonQty": 8}}
+    book = workbook(report, month=1)
+    assert book["T01.2028"]["B9"].value == "=1+2"
+    assert cargo(book["SL 01"], "=1+2") == [None, None, 2, None, None, 2, 2, 2, None, None]
+    for sheet in book:
+        assert sheet.freeze_panes == "C6"
+        assert sheet.page_setup.fitToWidth == 1
+        assert all(c.data_type not in {"f", "e"} for row in sheet for c in row)
+
+
+@pytest.mark.parametrize("mode,month", [("posted", -1), ("issued", 3), ("posted", 13),
+                                         ("bad", 1), ("posted", True)])
+def test_invalid_or_unavailable_selection_is_not_substituted(report, mode, month):
+    with pytest.raises(ValueError):
+        export_report(report, mode, month)

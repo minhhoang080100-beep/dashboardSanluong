@@ -75,14 +75,19 @@ def _goods(lines, goods):
     for r in lines:
         name = (getattr(r, "cargo_name", None) or "").strip() if r.commodity is not None else ""
         if name not in goods:
-            goods[name] = dict(lines=0, net=0, vat=0, tonQty=None,
+            goods[name] = dict(lines=0, net=0, vat=0, tonQty=None, tonByUnit={},
                                tonBreakdown=tonnage.empty_breakdown())
         group = goods[name]
         group["lines"] += 1
         group["net"] += dong(r.amount)
         group["vat"] += dong(r.tax)
         if (r.uom or "").strip().casefold() == "tấn" and r.qty is not None:
-            group["tonQty"] = (group["tonQty"] or Decimal(0)) + Decimal(str(r.qty))
+            qty = Decimal(str(r.qty))
+            group["tonQty"] = (group["tonQty"] or Decimal(0)) + qty
+            # Use each service line's account, including mixed-unit invoices.
+            unit = ACCOUNTS[r.account.strip()]
+            totals = group["tonByUnit"]
+            totals[unit] = totals.get(unit, Decimal(0)) + qty
 
 
 def _summarize(bills, matches):
@@ -128,6 +133,7 @@ def _summarize(bills, matches):
 
     tonnage.finish(goods)
     for item in goods.values():
+        item["tonByUnit"] = {k: float(v) for k, v in item["tonByUnit"].items()}
         if item["tonQty"] is not None:
             item["tonQty"] = float(item["tonQty"])
     for key in ("matched", "matchedNet", "matchedGross", "c5", "weights", "rentNet", "rentVat",

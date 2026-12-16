@@ -45,8 +45,8 @@ def api(tmp_path, monkeypatch):
 
 @pytest.fixture
 def snapshot(monkeypatch):
-    data = {"report_id": KEY, "labels": {"002": "Bốc xếp"}, "months": [{"month": 1}],
-            "provisional": [{"month": 2}]}
+    data = {"report_id": KEY, "labels": {"002": "Bốc xếp"}, "source": "bravo", "year": 2026,
+            "months": [{"month": 1, "posted": {"docs": 1, "lines": 1, "byCode": {"002": {"cl": [100, 8]}}}}]}
     monkeypatch.setattr(business_api, "load_report", lambda: data.copy())
     return data
 
@@ -68,6 +68,43 @@ def test_only_authorized_report_reads_can_trigger_bravo(api, snapshot, monkeypat
     body = dict(PROPOSAL, month=2)
     assert client.post(PROPOSALS, headers=headers["admin"], json=body).status_code == 422
     assert checks == [snapshot]
+
+
+def test_export_requires_access_and_pinned_result_without_refresh(api, snapshot, monkeypatch):
+    headers, client = api.headers, api.client
+    monkeypatch.setattr(business_api, "refresh_if_due", lambda *_: pytest.fail("export re-read SQL"))
+    calls = []
+    def build(data, mode, month):
+        calls.append((mode, month, data["report_id"]))
+        return b"PK-test"
+    monkeypatch.setattr(business_api, "export_report", build)
+    url = f"/api/business/export?report_id={KEY}"
+    assert client.get(url).status_code == 401
+    for name in ("scoped", "viewer", "manager"):
+        assert client.get(url, headers=headers[name]).status_code == 403
+    for query in ("&month=2", "&month=13", "&mode=other"):
+        assert client.get(url + query, headers=headers["admin"]).status_code == 422
+    assert client.get(url.replace(KEY, "b"*64), headers=headers["admin"]).status_code == 409
+    assert not calls
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(api.ids["viewer"]))
+    response = client.get(url + "&month=1&mode=issued", headers=headers["viewer"])
+    assert response.status_code == 200 and response.content == b"PK-test"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-type"].endswith("spreadsheetml.sheet")
+    assert "Bravo-2026-01-issued.xlsx" in response.headers["content-disposition"]
+    assert calls == [("issued", 1, KEY)]
+
+
+def test_new_invoice_in_different_month_preserves_previous_approval(api, snapshot):
+    client, headers = api.client, api.headers
+    url = propose(api)
+    assert client.post(url, headers=headers["second"], json=DECISION).status_code == 200
+    snapshot["months"].append(dict(snapshot["months"][0], month=2))
+    snapshot["report_id"] = "b"*64
+    response = client.get(REPORT, headers=headers["admin"]).json()
+    previous, = response["adjustments"]
+    assert previous["month"] == 1 and previous["report_id"] == "b"*64
+    assert previous["status"] == "approved"
 
 
 def propose(api, **changes):
@@ -151,6 +188,7 @@ def test_stale_report_cannot_create_or_decide_and_other_reports_have_separate_hi
     client, headers = api.client, api.headers
     url = propose(api)
     snapshot["report_id"] = "b" * 64
+    snapshot["months"][0]["posted"]["byCode"]["002"]["cl"][0] += 1
     for endpoint, actor, body in ((PROPOSALS, "admin", PROPOSAL), (url, "second", DECISION)):
         response = client.post(endpoint, headers=headers[actor], json=body)
         assert response.status_code == 409 and response.json()["detail"]["code"] == "BUSINESS_REPORT_CHANGED"
@@ -158,6 +196,7 @@ def test_stale_report_cannot_create_or_decide_and_other_reports_have_separate_hi
     forged = {**DECISION, "report_id": snapshot["report_id"]}
     assert client.post(url, headers=headers["second"], json=forged).status_code == 404
     snapshot["report_id"] = KEY
+    snapshot["months"][0]["posted"]["byCode"]["002"]["cl"][0] -= 1
     original, = client.get(REPORT, headers=headers["second"]).json()["adjustments"]
     assert original["status"] == "pending"
 
