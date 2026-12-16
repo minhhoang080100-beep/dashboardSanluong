@@ -36,6 +36,8 @@ backend/.data/
 # Production data and local audit evidence stay outside the public repository.
 /outputs/
 /AUDIT_REPORT.vi.md
+/DL_SoftUI_Dashboard/
+/DL_SoftUI_Dashboard.zip
 /tests/verify_live_*.py
 /backend/analyze_output.txt
 /backend/output.txt

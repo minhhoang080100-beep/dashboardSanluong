@@ -129,10 +129,63 @@ export function dashboardRequestTimeout(filters) {
 
 export const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 export const formatNumber = (value, digits = 3) => isNumber(value) ? value.toLocaleString('vi-VN', { maximumFractionDigits: digits }) : '—';
-export function ratioAvailability(values, total, hasSignedInput = false) {
+export function ratioAvailability(values, total, hasSignedInput = false, tonnageStatus) {
   if (hasSignedInput || values.some((value) => isNumber(value) && value < 0)) return { available: false, reason: 'Không tính tỷ trọng với dữ liệu điều chỉnh.' };
-  if (!isNumber(total) || total <= 0 || values.some((value) => !isNumber(value) || value > total)) return { available: false, reason: 'Không tính tỷ trọng khi tổng hoặc số liệu thành phần chưa đủ cơ sở.' };
-  return { available: true, reason: '' };
+  if (tonnageStatus === 'unavailable' || !isNumber(total) || total <= 0 || values.some((value) => !isNumber(value) || value > total)) return { available: false, reason: 'Không tính tỷ trọng khi tổng hoặc số liệu thành phần chưa đủ cơ sở.' };
+  return { available: true, reason: '', label: tonnageStatus === 'partial' ? 'Tỷ trọng tạm tính trên số tấn đã ghi nhận' : 'Tỷ trọng trên tổng tấn' };
+}
+export const TEU_NOTE = 'TEU chỉ tính các mã container đã nhận diện. Cần đối chiếu riêng với MISBI để xác nhận số liệu.';
+export const REVIEW_ISSUES = {
+  over_dwt: 'Vượt trọng tải tàu (DWT)',
+  missing_weight: 'Có số lượng, trống khối lượng',
+  zero_weight: 'Có số lượng, khối lượng bằng 0',
+  unknown_unit: 'Chưa có quy đổi sang tấn',
+  unknown_size: 'Chưa rõ cỡ container',
+  invalid_quantity_unit: 'Đơn vị chưa phù hợp để tính TEU',
+  missing_quantity: 'Thiếu số lượng container',
+  unknown_customer: 'Chưa rõ khách hàng',
+  negative: 'Giá trị âm',
+};
+export function filterReviewRows(rows, issue, query) {
+  const normalize = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+  const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
+  return rows.filter((row) => {
+    if (issue !== 'all' && !row.issues.includes(issue)) return false;
+    if (!tokens.length) return true;
+    const text = normalize([row.operation_code, row.id, row.terminal_name, row.cargo_name, row.voyage_id, row.operation_day, formatDate(row.operation_day)].join(' '));
+    return tokens.every((token) => text.includes(token));
+  });
+}
+
+function validateReview(review, filters, fail) {
+  if (!review || !Number.isInteger(review.total) || review.total < 0 || !Array.isArray(review.rows)
+    || review.rows.length > review.total || review.truncated !== (review.rows.length < review.total)
+    || !review.counts || typeof review.counts !== 'object' || Array.isArray(review.counts)
+    || Object.entries(review.counts).some(([issue, count]) => !Object.hasOwn(REVIEW_ISSUES, issue) || !Number.isInteger(count) || count < 0 || count > review.total)
+    || (review.counts.over_dwt > 0 && !isNumber(review.over_dwt_tonnage))) fail();
+  const keys = new Set();
+  const observed = {};
+  for (const row of review.rows) {
+    if (!row || !['cua_lo', 'ben_thuy'].includes(row.terminal_id) || (filters.terminal !== 'all' && row.terminal_id !== filters.terminal)
+      || !calendarDay(row.operation_day) || row.operation_day < filters.start_date || row.operation_day > filters.end_date
+      || !['string', 'number'].includes(typeof row.id) || !String(row.id).trim()
+      || ['terminal_name', 'cargo_name', 'unit_code'].some((key) => typeof row[key] !== 'string')
+      || ['operation_code', 'unit_id', 'voyage_id'].some((key) => row[key] != null && !['string', 'number'].includes(typeof row[key]))
+      || (row.quantity_unit != null && typeof row.quantity_unit !== 'string')
+      || ['native_weight', 'tonnage', 'vessel_dwt', 'quantity'].some((key) => row[key] !== null && !isNumber(row[key]))
+      || !Array.isArray(row.issues) || !row.issues.length || new Set(row.issues).size !== row.issues.length) fail();
+    for (const issue of row.issues) {
+      if (typeof issue !== 'string' || !Object.hasOwn(review.counts, issue)) fail();
+      observed[issue] = (observed[issue] || 0) + 1;
+    }
+    const key = `${row.terminal_id}/${row.id}`;
+    if (keys.has(key)) fail();
+    keys.add(key);
+  }
+  for (const [issue, count] of Object.entries(review.counts)) {
+    const shown = observed[issue] || 0;
+    if (shown > count || count - shown > review.total - review.rows.length) fail();
+  }
 }
 export function isCurrentDayPeriod(filters, today = todayInVietnam()) {
   return filters.start_date <= today && filters.end_date === today;
@@ -169,6 +222,7 @@ export function validateDashboard(data, filters) {
   const comparison = comparisonMode(filters);
   if (!validComparison(comparison) || comparisonMode(data.meta.filters) !== comparison) fail();
   if (!Array.isArray(data.meta.warnings) || data.meta.warnings.some((warning) => typeof warning !== 'string')) fail();
+  if (data.meta.review !== undefined) validateReview(data.meta.review, filters, fail);
   if (data.meta.sources !== undefined && (!Array.isArray(data.meta.sources) || data.meta.sources.some((source) => !source || typeof source.name !== 'string'))) fail();
   for (const source of data.meta.sources || []) {
     for (const key of ['latest_operation_at', 'latest_selected_operation_at']) if (source[key] != null && typeof source[key] !== 'string') fail();
@@ -178,10 +232,11 @@ export function validateDashboard(data, filters) {
     if (!Array.isArray(data.native_units)) fail();
     for (const row of data.native_units) {
       if (!row || typeof row.terminal_name !== 'string' || typeof row.unit_name !== 'string' || typeof row.unit_code !== 'string' || (row.value !== null && !isNumber(row.value)) || !isNumber(row.record_count)) fail();
+      if (row.unit_id != null && !['string', 'number'].includes(typeof row.unit_id)) fail();
       if (row.status !== undefined && !['ready', 'partial', 'unavailable', 'empty'].includes(row.status)) fail();
     }
   }
-  if (data.meta.generated_at != null && typeof data.meta.generated_at !== 'string') fail();
+  for (const key of ['generated_at', 'source_read_at']) if (data.meta[key] != null && typeof data.meta[key] !== 'string') fail();
   if (data.meta.previous_period !== undefined) {
     const previous = data.meta.previous_period;
     if (!previous || typeof previous !== 'object') fail();
@@ -231,44 +286,65 @@ export function csvCell(value) {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
+function reviewCsvRows(review) {
+  if (!review?.total) return [];
+  return [
+    [], ['PHIẾU CẦN ĐỐI CHIẾU'], ['Tổng số phiếu', review.total, 'Số phiếu có trong tệp', review.rows.length],
+    ...(review.truncated ? [['Danh sách đã rút gọn. Chọn kỳ ngắn hơn hoặc từng xí nghiệp để xem thêm phiếu.']] : []),
+    ...(review.counts.over_dwt ? [['Tấn của các phiếu vượt DWT đã tính trong tổng', review.over_dwt_tonnage]] : []),
+    ['Một phiếu có thể cần đối chiếu nhiều mục.'],
+    ...Object.entries(review.counts).map(([issue, count]) => [REVIEW_ISSUES[issue], count]),
+    ['Ngày ca', 'Xí nghiệp', 'Mã phiếu', 'ID phiếu', 'ID chuyến', 'Mặt hàng', 'Số lượng', 'Đơn vị số lượng', 'Khối lượng nguồn', 'Đơn vị khối lượng', 'ID đơn vị', 'Tấn đã ghi nhận', 'DWT', 'Cần đối chiếu'],
+    ...review.rows.map((row) => [row.operation_day, row.terminal_name, row.operation_code, row.id, row.voyage_id,
+      row.cargo_name, row.quantity, row.quantity_unit, row.native_weight, row.unit_code, row.unit_id, row.tonnage, row.vessel_dwt,
+      row.issues.map((issue) => REVIEW_ISSUES[issue]).join(' · ')]),
+  ];
+}
+
 export function dashboardCsv(data) {
   const { overview, meta } = data;
   const hasSignedInput = (meta.data_quality?.negative_value_count || 0) > 0;
-  const cargoRatios = ratioAvailability(data.cargo.map((row) => row.tonnage), overview.total_tonnage, hasSignedInput);
-  const directionRatios = ratioAvailability(data.directions.map((row) => row.tonnage), overview.total_tonnage, hasSignedInput);
+  const status = { ready: 'Đủ dữ liệu tính', partial: 'Tạm tính, cần đối chiếu', unavailable: 'Chưa đủ dữ liệu tính', empty: 'Không phát sinh' };
+  const shares = (items) => {
+    const ratios = ratioAvailability(items.map((row) => row.tonnage), overview.total_tonnage, hasSignedInput, overview.tonnage_status);
+    return [
+      ['Tên', 'Tấn', ratios.available ? `${ratios.label} (%)` : 'Tỷ trọng (%)'],
+      ...(ratios.available ? [] : [[ratios.reason]]),
+      ...items.map((row) => [row.name, row.tonnage, ratios.available ? Math.round(row.tonnage / overview.total_tonnage * 1000) / 10 : null]),
+    ];
+  };
   const rows = [
     ['BÁO CÁO SẢN LƯỢNG — CẢNG NGHỆ TĨNH'],
     ['Từ ngày', meta.filters.start_date, 'Đến ngày', meta.filters.end_date, 'Phạm vi', TERMINALS[meta.filters.terminal]],
     ['Phạm vi sản lượng', productionScopeLabel(meta.filters.production_scope), 'Mã phạm vi', meta.filters.production_scope],
     ['Quy tắc phân loại chuyến', meta.berth_rule_version, 'Cầu ban đầu quyết định phạm vi của toàn chuyến'],
+    ...(meta.source_read_at ? [['Đọc nguồn lúc (giờ Việt Nam)', formatTimestamp(meta.source_read_at)]] : []),
     ['Tổng hợp lúc (giờ Việt Nam)', formatTimestamp(meta.generated_at)],
     ['Kỳ so sánh', COMPARISONS[comparisonMode(meta.filters)], 'Từ ngày', meta.previous_period?.start_date, 'Đến ngày', meta.previous_period?.end_date],
     ...(meta.previous_period?.label ? [['Cách xác định kỳ so sánh', meta.previous_period.label]] : []),
-    ['Chỉ tiêu', 'Giá trị', 'Đơn vị'],
-    ['Sản lượng thông qua', overview.total_tonnage, 'Tấn'],
-    ['Container', overview.total_teu, 'TEU'],
+    ['Chỉ tiêu', 'Giá trị', 'Đơn vị', 'Trạng thái'],
+    ['Sản lượng thông qua', overview.total_tonnage, 'Tấn', status[overview.tonnage_status]],
+    ['Container', overview.total_teu, 'TEU', status[overview.teu_status]],
     ['Chuyến tàu có phát sinh', overview.vessel_calls, 'Chuyến'],
     ...(meta.metric_coverage?.tonnage ? [['Chất lượng chỉ tiêu tấn', overview.tonnage_status], ['Bản ghi tấn có giá trị', meta.metric_coverage.tonnage.known_rows, 'Bản ghi đủ điều kiện đơn vị tấn', meta.metric_coverage.tonnage.eligible_rows], ['Bản ghi thiếu khối lượng', meta.metric_coverage.tonnage.missing_weight_rows, 'Bản ghi đơn vị khác', meta.metric_coverage.tonnage.excluded_native_rows]] : []),
-    ...(meta.metric_coverage?.teu ? [['Chất lượng TEU', overview.teu_status], ['Bản ghi container có số lượng', meta.metric_coverage.teu.known_rows, 'Bản ghi container', meta.metric_coverage.teu.container_rows], ['Bản ghi thiếu số lượng', meta.metric_coverage.teu.missing_quantity_rows]] : []),
-    ...(isCurrentDayPeriod(meta.filters) ? [['Lưu ý', 'Kỳ có hôm nay chưa kết thúc; sản lượng và tỷ lệ so sánh đang tạm tính.']] : []),
+    ...(meta.metric_coverage?.teu ? [['Chất lượng TEU', overview.teu_status], ['Bản ghi tính được TEU', meta.metric_coverage.teu.known_rows, 'Bản ghi container', meta.metric_coverage.teu.container_rows], ['Chưa tính được TEU', meta.metric_coverage.teu.missing_quantity_rows]] : []),
+    ['Phạm vi TEU', TEU_NOTE],
+    ...((meta.incomplete_period ?? isCurrentDayPeriod(meta.filters)) ? [['Lưu ý', 'Kỳ chưa chốt tại thời điểm đọc nguồn. Sản lượng và tỷ lệ so sánh đang tạm tính.']] : []),
     ...(data.daily_history ? [[], ['SẢN LƯỢNG THEO NGÀY'], ['Ngày', 'Tấn', 'TEU'], ...data.daily_history.map((row) => [row.date, row.tonnage, row.teu])] : []),
     [], ['SẢN LƯỢNG THEO THÁNG'], ['Tháng', 'Tấn', 'TEU'],
     ...data.history.map((row) => [row.date, row.tonnage, row.teu]),
     [], ['XÍ NGHIỆP'], ['Tên', 'Tấn', 'TEU'],
     ...data.terminals.map((row) => [row.name, row.tonnage, row.teu]),
-    [], ['NHÓM HÀNG'], ['Tên', 'Tấn', 'Tỷ trọng (%)'],
-    ...(cargoRatios.available ? [] : [[cargoRatios.reason]]),
-    ...data.cargo.map((row) => [row.name, row.tonnage, cargoRatios.available ? Math.round(row.tonnage / overview.total_tonnage * 1000) / 10 : null]),
-    [], ['HƯỚNG HÀNG'], ['Tên', 'Tấn', 'Tỷ trọng (%)'],
-    ...(directionRatios.available ? [] : [[directionRatios.reason]]),
-    ...data.directions.map((row) => [row.name, row.tonnage, directionRatios.available ? Math.round(row.tonnage / overview.total_tonnage * 1000) / 10 : null]),
+    [], ['NHÓM HÀNG'], ...shares(data.cargo),
+    [], ['HƯỚNG HÀNG'], ...shares(data.directions),
     [], ['KHÁCH HÀNG DẪN ĐẦU'], ['Tên', 'Xí nghiệp', 'Tấn'],
     ...data.customers.map((row) => [row.name, row.terminal_name, row.volume]),
     [], ['CHUYẾN TÀU TRONG KỲ'], ['Tàu', 'Mã chuyến', 'Xí nghiệp', 'Ngày làm hàng đầu kỳ', 'Ngày làm hàng cuối kỳ', 'Tấn', 'TEU', 'Số dòng tác nghiệp', 'Phạm vi sản lượng', 'ID cầu ban đầu', 'Mã cầu ban đầu', 'Thời điểm cầu ban đầu', 'Trạng thái xác định cầu'],
     ...data.voyages.map((row) => [row.vessel_name, row.voyage_code || row.voyage_id, row.terminal_name, row.first_operation_date, row.last_operation_date, row.tonnage, row.teu, row.record_count, productionScopeLabel(row.production_scope), row.initial_berth_id, row.initial_berth_code, row.initial_berth_at, row.berth_assignment_status]),
-    [], ['NGUỒN DỮ LIỆU'], ['Xí nghiệp', 'Phát sinh mới nhất tại nguồn (giờ Việt Nam)', 'Số bản ghi trong kỳ'],
-    ...(meta.sources || []).map((source) => [source.name, formatTimestamp(source.latest_operation_at), source.record_count]),
-    ...(data.native_units?.length ? [[], ['SẢN LƯỢNG CHƯA CỘNG VÀO TẤN'], ['Xí nghiệp', 'Mã đơn vị', 'Tên đơn vị', 'Giá trị theo đơn vị nguồn', 'Số bản ghi', 'Số bản ghi có giá trị'], ...data.native_units.map((row) => [row.terminal_name, row.unit_code, row.unit_name, row.value, row.record_count, row.known_value_rows])] : []),
+    [], ['NGUỒN DỮ LIỆU'], ['Xí nghiệp', 'Ngày ca mới nhất tại nguồn', 'Ngày ca mới nhất trong kỳ và phạm vi đã chọn', 'Số bản ghi trong kỳ'],
+    ...(meta.sources || []).map((source) => [source.name, source.latest_operation_at?.slice(0, 10), source.latest_selected_operation_at?.slice(0, 10), source.record_count]),
+    ...(data.native_units?.length ? [[], ['SẢN LƯỢNG CHƯA CỘNG VÀO TẤN'], ['Xí nghiệp', 'ID đơn vị', 'Mã đơn vị', 'Tên đơn vị', 'Giá trị theo đơn vị nguồn', 'Số bản ghi', 'Số bản ghi có giá trị'], ...data.native_units.map((row) => [row.terminal_name, row.unit_id, row.unit_code, row.unit_name, row.value, row.record_count, row.known_value_rows])] : []),
+    ...reviewCsvRows(meta.review),
     [], ['ĐỊNH NGHĨA'], ...Object.entries(meta.definitions || {}),
     [], ['LƯU Ý DỮ LIỆU'], ...meta.warnings.map((warning) => [warning]),
     ...Object.values(meta.unavailable || {}).map((reason) => [reason]),

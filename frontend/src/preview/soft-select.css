@@ -1,0 +1,114 @@
+/* Keep the native select and its keyboard, validation and touch behavior.
+   Browsers without customizable pickers retain the platform menu. */
+.soft-preview select:not([multiple], [size]) {
+  min-height: 44px;
+  border-radius: 11px;
+  background-color: var(--surface-muted);
+  box-shadow: var(--soft-inset);
+  cursor: pointer;
+}
+.soft-preview select:disabled { cursor: not-allowed; }
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  @media (forced-colors: none) {
+    .soft-preview select:not([multiple], [size]),
+    .soft-preview select:not([multiple], [size])::picker(select) {
+      appearance: base-select;
+    }
+
+    .soft-preview select:not([multiple], [size]) {
+      align-items: center;
+      gap: 8px;
+      padding: 8px 15px 8px 13px;
+      line-height: 1.4;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .soft-preview select:focus-visible {
+      outline: 2px solid var(--focus-color);
+      outline-offset: 2px;
+    }
+    .soft-preview select::picker-icon {
+      content: "";
+      flex: none;
+      width: 8px;
+      height: 8px;
+      border: solid var(--text-muted);
+      border-width: 0 2px 2px 0;
+      transform: translateY(-2px) rotate(45deg);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .soft-preview select::picker-icon { transition: transform .16s ease; }
+    }
+    .soft-preview select:open::picker-icon {
+      transform: translateY(2px) rotate(225deg);
+      border-color: var(--primary-color);
+    }
+    .soft-preview select:open:not([aria-invalid="true"]) {
+      border-color: var(--focus-color);
+      box-shadow: var(--soft-inset), 0 0 0 3px #356e7a1a;
+    }
+
+    .soft-preview select::picker(select) {
+      box-sizing: border-box;
+      margin-block: 7px;
+      padding: 6px;
+      max-block-size: min(320px, 46dvh);
+      inline-size: max(112px, anchor-size(width));
+      max-inline-size: calc(100vw - 24px);
+      border: 1px solid #ffffffd9;
+      border-radius: 16px;
+      background: var(--soft-base);
+      box-shadow: 4px 12px 24px #36554a35, 1px 3px 6px #36554a1c, inset 1px 1px 1px #fffc;
+      color: var(--text-main);
+      scrollbar-width: thin;
+      scrollbar-color: #a3b6ac transparent;
+      overscroll-behavior: contain;
+      scroll-padding-block: 6px;
+    }
+    .soft-preview select:not([multiple], [size]) option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.4;
+      font-weight: 450;
+      color: var(--text-main);
+      cursor: pointer;
+    }
+    .soft-preview select option:enabled:hover { background-color: var(--surface-hover); }
+    .soft-preview select option:enabled:checked {
+      font-weight: 620;
+      color: var(--primary-hover);
+      background: var(--surface-selected);
+      box-shadow: inset 2px 2px 4px #78918935, inset -2px -2px 4px #fffb;
+    }
+    .soft-preview select option::checkmark {
+      content: "";
+      order: 1;
+      flex: none;
+      margin-inline-start: auto;
+      width: 11px;
+      height: 6px;
+      border: solid currentColor;
+      border-width: 0 0 2px 2px;
+      transform: translateY(-1px) rotate(-45deg);
+    }
+    .soft-preview select option:focus-visible {
+      outline: 2px solid var(--focus-color);
+      outline-offset: -2px;
+    }
+    .soft-preview select option:disabled {
+      color: var(--text-muted);
+      opacity: .8;
+      cursor: not-allowed;
+    }
+    @media (max-width: 450px) {
+      .soft-preview .report-period-fields[data-period="quarter"] { grid-template-columns: 1fr; }
+    }
+  }
+}

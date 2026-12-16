@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BERTH_RULE_VERSION } from './production-scope.js';
-import { comparisonDates, comparisonMode, csvCell, dashboardCsv, dashboardRequestTimeout, dashboardResourceView, fetchDashboard, formatNumber, formatTimestamp, isCurrentDayPeriod, isoWeekValue, presetDates, ratioAvailability, todayInVietnam, validateDashboard, validateFilters, weekDates, withComparison } from './dashboard-data.js';
+import { comparisonDates, comparisonMode, csvCell, dashboardCsv, dashboardRequestTimeout, dashboardResourceView, fetchDashboard, filterReviewRows, formatNumber, formatTimestamp, isCurrentDayPeriod, isoWeekValue, presetDates, ratioAvailability, todayInVietnam, validateDashboard, validateFilters, weekDates, withComparison } from './dashboard-data.js';
 
 const filters = { start_date: '2026-09-01', end_date: '2026-09-09', terminal: 'all', production_scope: 'nghe_tinh' };
 function fixture() {
@@ -446,4 +446,99 @@ test('CSV preserves signed amounts and omits invalid share values', () => {
   assert.ok(csv.includes('"positive","120",""'));
   assert.ok(csv.includes('"adjustment","-20",""'));
   assert.ok(csv.includes('Không tính tỷ trọng với dữ liệu điều chỉnh.'));
+});
+
+function reviewedFixture() {
+  const data = fixture();
+  const receipt = {
+    id: '101', operation_code: 'PN-3', operation_day: '2026-09-02',
+    terminal_id: 'ben_thuy', terminal_name: 'Bến Thủy', voyage_id: '999', cargo_name: 'Than',
+    quantity: 1, quantity_unit: 'XE', native_weight: 100, unit_code: 'TAN', unit_id: '54',
+    tonnage: 100, vessel_dwt: 80, issues: ['over_dwt'],
+  };
+  data.overview.tonnage_status = 'partial';
+  data.overview.teu_status = 'partial';
+  data.meta.review = {
+    total: 3, truncated: false, over_dwt_tonnage: 100,
+    counts: { over_dwt: 1, missing_weight: 1, unknown_size: 1, zero_weight: 1 },
+    rows: [
+      receipt,
+      { ...receipt, terminal_id: 'cua_lo', terminal_name: 'Cửa Lò', voyage_id: null, cargo_name: 'Khác',
+        native_weight: null, tonnage: null, quantity_unit: 'CONT', vessel_dwt: null, issues: ['missing_weight', 'unknown_size'] },
+      { ...receipt, id: '102', operation_code: null, cargo_name: '=1+1', native_weight: 0, tonnage: 0, issues: ['zero_weight'] },
+    ],
+  };
+  return data;
+}
+
+test('review keeps overlapping issues and same receipt numbers across terminals, supports unaccented search', () => {
+  const { rows } = validateDashboard(reviewedFixture(), filters).meta.review;
+  assert.deepEqual(filterReviewRows(rows, 'over_dwt', ''), [rows[0]]);
+  assert.deepEqual(filterReviewRows(rows, 'all', 'PN-3'), [rows[0], rows[1]]);
+  assert.deepEqual(filterReviewRows(rows, 'all', 'ben thuy 999'), [rows[0], rows[2]]);
+  assert.deepEqual(filterReviewRows(rows, 'unknown_size', 'CUA LO khac'), [rows[1]]);
+  assert.deepEqual(filterReviewRows(rows, 'missing_weight', 'PN-3'), [rows[1]]);
+  assert.deepEqual(filterReviewRows(rows, 'zero_weight', '102 02/09'), [rows[2]]);
+  assert.deepEqual(filterReviewRows(rows, 'zero_weight', 'cua lo'), []);
+});
+
+test('review rejects out-of-scope receipts, duplicate source IDs and malformed issue fields', () => {
+  for (const mutate of [
+    (review) => { review.rows[0].terminal_id = 'no_terminal'; },
+    (review) => { review.rows[0].operation_day = '2026-08-31'; },
+    (review) => { review.rows[0].id = '102'; },
+    (review) => { review.rows[0].issues = ['unlisted']; },
+    (review) => { review.rows[0].issues = ['over_dwt', 'over_dwt']; },
+    (review) => { review.rows[0].issues = []; },
+    (review) => { review.rows[0].unit_id = {}; },
+    (review) => { review.rows[0].vessel_dwt = '80'; },
+    (review) => { review.counts.over_dwt = 4; },
+    (review) => { review.counts.over_dwt = 2; },
+    (review) => { review.over_dwt_tonnage = null; },
+    (review) => { review.total = 5; },
+  ]) {
+    const data = reviewedFixture();
+    mutate(data.meta.review);
+    assert.throws(() => validateDashboard(data, filters), /cấu trúc/);
+  }
+  const data = reviewedFixture();
+  data.meta.filters.terminal = 'cua_lo';
+  assert.throws(() => validateDashboard(data, data.meta.filters), /cấu trúc/);
+});
+
+test('partial tonnage shares use only recorded tonnes and signed or unknown shares stay suppressed', () => {
+  const data = reviewedFixture();
+  const label = 'Tỷ trọng tạm tính trên số tấn đã ghi nhận';
+  assert.equal(ratioAvailability([75, 25], 100, false, 'partial').label, label);
+  assert.equal(ratioAvailability([75, 25], 100, true, 'partial').available, false);
+  assert.equal(ratioAvailability([75, null], 100, false, 'partial').available, false);
+  assert.equal(ratioAvailability([75, 25], 100, false, 'unavailable').available, false);
+  const csv = dashboardCsv(data);
+  assert.equal(csv.split(label).length - 1, 2);
+  assert.ok(csv.includes('"Hàng xếp","100","100"'));
+  assert.ok(csv.includes('"Tấn của các phiếu vượt DWT đã tính trong tổng","100"'));
+  assert.ok(csv.includes('"2026-09-02","Bến Thủy","PN-3","101","999"'));
+  assert.ok(csv.includes('"CONT","","TAN","54","","","Có số lượng, trống khối lượng · Chưa rõ cỡ container"'));
+  assert.ok(csv.includes('"\'=1+1","1","XE","0","TAN","54","0"'));
+  assert.ok(csv.includes('MISBI'));
+  assert.ok(!dashboardCsv(fixture()).includes('PHIẾU CẦN ĐỐI CHIẾU'));
+});
+
+test('CSV distinguishes source and filter dates, unresolved TEU, native unit IDs and partial review exports', () => {
+  const data = reviewedFixture();
+  data.meta.review.truncated = true;
+  data.meta.review.rows.pop();
+  data.meta.incomplete_period = true;
+  data.meta.source_read_at = '2026-09-08T13:30:00Z';
+  data.meta.sources = [{ name: 'Cửa Lò', latest_operation_at: '2026-09-10T00:00:00', latest_selected_operation_at: '2026-09-02T00:00:00', record_count: 3 }];
+  data.meta.metric_coverage = { teu: { container_rows: 5, known_rows: 4, missing_quantity_rows: 1 } };
+  data.native_units = ['44', '45'].map((unit_id) => ({ terminal_id: 'cua_lo', terminal_name: 'Cửa Lò', unit_id, unit_code: 'UNKNOWN', unit_name: 'Chưa xác định', value: null, record_count: 1 }));
+  const csv = dashboardCsv(validateDashboard(data, filters));
+  assert.ok(csv.includes('"Tổng số phiếu","3","Số phiếu có trong tệp","2"'));
+  assert.ok(csv.includes('Danh sách đã rút gọn'));
+  assert.ok(csv.includes(formatTimestamp(data.meta.source_read_at)));
+  assert.ok(csv.includes('"Cửa Lò","2026-09-10","2026-09-02","3"'));
+  assert.ok(csv.includes('"Chưa tính được TEU","1"'));
+  assert.ok(csv.includes('Kỳ chưa chốt'));
+  for (const unit of ['44', '45']) assert.ok(csv.includes(`"Cửa Lò","${unit}","UNKNOWN","Chưa xác định",""`));
 });

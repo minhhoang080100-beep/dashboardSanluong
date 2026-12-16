@@ -28,6 +28,8 @@
 .kpi-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: auto; }
 .kpi-bottom:has(.trend, .kpi-link) { padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .kpi-bottom .kpi-link { margin: 0 0 0 auto; font-size: 12px; }
+.kpi-caution { color: var(--warning-color); font-size: 12px; font-weight: 600; }
+.kpi-primary .kpi-caution { color: var(--primary-hover); }
 .trend { display: flex; flex-wrap: wrap; align-items: center; column-gap: 3px; font-size: 12px; min-height: 18px; }
 .trend > span { color: var(--text-muted); margin-left: 3px; }
 .trend.up { color: var(--primary-hover); }
@@ -118,6 +120,7 @@ tbody tr:hover { background: var(--surface-muted); }
 .customer-share { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .customer-share .bar-track { width: 90px; }
 .quality-panel .panel-heading { margin-bottom: 19px; }
+.quality-coverage p { margin-top: 7px; color: var(--text-muted); font-size: 12px; }
 .source-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .source-card { padding: 16px; background: var(--surface-muted); border: 1px solid var(--border-soft); border-radius: 6px; }
 .source-card h3 { font-size: 13px; display: flex; align-items: center; gap: 8px; }
