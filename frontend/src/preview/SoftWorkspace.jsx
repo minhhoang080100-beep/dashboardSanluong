@@ -66,10 +66,13 @@ function ReportMenu({ panelRef }) {
     const escape = (event) => {
       if (event.key === 'Escape') { setOpen(false); toggle.current.focus(); }
     };
+    const close = () => setOpen(false);
+    window.addEventListener('hashchange', close);
     document.addEventListener('pointerdown', closeOutside);
     document.addEventListener('focusin', closeOutside);
     document.addEventListener('keydown', escape);
     return () => {
+      window.removeEventListener('hashchange', close);
       document.removeEventListener('pointerdown', closeOutside);
       document.removeEventListener('focusin', closeOutside);
       document.removeEventListener('keydown', escape);
@@ -87,7 +90,7 @@ function ReportMenu({ panelRef }) {
   </>;
 }
 
-export default function SoftWorkspace({ activeView, panelRef, children }) {
+export default function SoftWorkspace({ activeView, panelRef, searchRef, children }) {
   const report = activeView === 'reports';
   return <div className="soft-workspace" data-view={activeView}>
     <ShellSurface search={report} />
@@ -95,7 +98,7 @@ export default function SoftWorkspace({ activeView, panelRef, children }) {
       <span>Cảng Nghệ Tĩnh</span>
     </div>
     {report && <>
-      <ReportSearch />
+      <ReportSearch searchRef={searchRef} />
       <ReportMenu panelRef={panelRef} />
     </>}
     {children}

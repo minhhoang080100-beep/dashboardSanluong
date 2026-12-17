@@ -16,17 +16,17 @@ from browser_navigation import active_view, go_view, install_navigation_fixture
 
 DESTINATIONS = (
     ("overview", "Tổng quan"),
-    ("production", "Phân tích sản lượng"),
-    ("voyages", "Chuyến tàu"),
-    ("customers", "Khách hàng"),
-    ("management", "Kế hoạch"),
+    ("production", "Khai thác"),
 )
 
 
-def check_navigation(page, *, business=False):
+def check_navigation(page, *, business=False, admin=False):
     nav = page.get_by_role("navigation", name="Điều hướng chính", exact=True)
     links = nav.get_by_role("link")
     destinations = DESTINATIONS + ((("business", "Kinh doanh"),) if business else ())
+    destinations += (("management", "Kế hoạch"),)
+    if admin:
+        destinations += (("admin", "Hệ thống"),)
     expect(links).to_have_count(len(destinations))
     for index, (view, label) in enumerate(destinations):
         expect(links.nth(index)).to_have_attribute("href", f"#{view}")
@@ -63,7 +63,7 @@ def visit_account_view(page, view):
     expect(account).not_to_have_attribute("open", "")
     expect(link).to_have_attribute("aria-current", "page")
     expect(account.locator('[aria-current="page"]')).to_have_count(1)
-    expect(page.locator('.top-nav [aria-current="page"]')).to_have_count(0)
+    active_view(page, "admin")
     if view == "admin":
         expect(page.get_by_role("heading", name="Tài khoản nội bộ", exact=True)).to_be_visible()
     else:
@@ -74,8 +74,8 @@ def check_scoped_account(page, url, role, terminals):
     state, auth = install_navigation_fixture(page, role, terminals=terminals)
     page.goto(f"{url}#api-inspector")
     active_view(page, "overview")
-    expect(page.locator("#production")).to_be_visible()
-    check_navigation(page)
+    expect(page.locator(".executive-home")).to_be_visible()
+    check_navigation(page, admin=role == "admin")
     account = page.locator(".sidebar-account")
     account.locator("summary").click()
     expect(account.get_by_role("link", name="Giao diện cũ")).to_have_attribute("href", "/classic.html")
@@ -92,9 +92,11 @@ def check_scoped_account(page, url, role, terminals):
         assert not any(path.startswith(("/users", "/admin/")) for path in state["requests"])
     go_view(page, "management")
     expect(page.get_by_role("heading", name="Danh sách kế hoạch", exact=True)).to_be_visible()
-    go_view(page, "voyages")
+    go_view(page, "production")
+    page.locator('.operation-switch a[href="#voyages"]').click()
+    active_view(page, "production")
     expect(page.locator("#voyages")).to_be_in_viewport()
-    assert not any(path.startswith("/admin/corporate-api/") for path in state["requests"])
+    assert not any(path.startswith(("/admin/corporate-api/", "/business/")) for path in state["requests"])
     assert not auth["unexpected"], auth["unexpected"]
 
 
@@ -119,8 +121,7 @@ def check_layout(page, navigation, width, height, *, bottom=False):
     if bottom:
         expect(navigation).to_have_css("flex-direction", "row")
         assert box["height"] <= 60, box
-        for _, label in DESTINATIONS:
-            link = navigation.get_by_role("link", name=label, exact=True)
+        for link in navigation.get_by_role("link").all():
             expect(link.locator("svg")).to_be_visible()
             expect(link.locator(".sidebar-nav-text")).to_have_css("clip-path", "inset(50%)")
             expect(link.locator(".sidebar-nav-short")).to_have_count(0)
@@ -177,19 +178,25 @@ def main():
         page = new_page()
         state, auth = install_navigation_fixture(page)
         inspected = []
+        cargo_requests = []
 
         def inspect_day(route):
             url = urlparse(route.request.url)
             report = next(r for r in state["reports"] if r["report_id"] == url.path.split("/")[-2])
             selection = dict(parse_qsl(url.query))
-            inspected.append(selection["day"])
+            if "cargo" in selection:
+                cargo_requests.append(selection["cargo"])
+            else:
+                inspected.append(selection["day"])
             route.fulfill(json=operation_fixture({"meta": {**report, "source_read_at": "2026-02-01T10:00:00+07:00"}}, selection))
 
         page.route("**/api/reports/*/operations?*", inspect_day)
+        # A Bravo outage must leave SmartTOS navigation and metrics usable.
+        page.route("**/api/business/report", lambda r: r.fulfill(status=503, json={"detail":"Chưa có báo cáo Bravo"}))
         page.goto(url)
-        nav = check_navigation(page, business=True)
+        nav = check_navigation(page, business=True, admin=True)
         overview = nav.get_by_role("link", name="Tổng quan", exact=True)
-        production = nav.get_by_role("link", name="Phân tích sản lượng", exact=True)
+        production = nav.get_by_role("link", name="Khai thác", exact=True)
         plans = nav.get_by_role("link", name="Kế hoạch", exact=True)
         cards = page.get_by_role("region", name="Chỉ tiêu tổng quan").get_by_role("article")
         expect(cards).to_have_count(3)
@@ -213,30 +220,44 @@ def main():
             if width >= 1121 and height >= 720:
                 expect(page.locator(".panel-update button")).to_be_in_viewport(ratio=1)
         count = len(state["reports"])
-        for view in ("production", "voyages", "customers"):
-            go_view(page, view)
-            expect(page.locator(f"#{view}")).to_be_in_viewport()
+        go_view(page, "production")
+        for view in ("production", "cargo", "voyages", "customers"):
+            link = page.locator(f'.operation-switch a[href="#{view}"]')
+            link.click()
+            active_view(page, "production")
+            expect(link).to_have_attribute("aria-current", "page")
+            expect(page.locator(f"#{view}")).to_be_visible()
+            expect(page.locator(".operation-switch [aria-current]")).to_have_count(1)
             check_layout(page, nav, 844, 421)
-            page.locator("#main-content").evaluate("main => main.scrollTop = 0")
-            expect(page.locator(f"#{view}")).not_to_be_in_viewport()
-            go_view(page, view)
-            expect(page.locator(f"#{view}")).to_be_in_viewport()
         assert len(state["reports"]) == count
         go_view(page, "overview")
         page.set_viewport_size({"width": 1366, "height": 900})
         search = page.get_by_role("combobox", name="Tìm trong báo cáo")
         page.keyboard.press("Control+k")
         expect(search).to_be_focused()
+        search.fill("hang kiem thu")
+        page.keyboard.press("Enter")
+        expect(page.locator("dialog[open]")).to_be_visible()
+        page.wait_for_function("document.querySelector('dialog tbody tr') !== null")
+        assert set(cargo_requests) == {"Hàng kiểm thử"}, cargo_requests
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        page.locator(".exec-progress .exec-link").click()
+        active_view(page, "management")
+        expect(page.locator("#management-tab-progress")).to_have_attribute("aria-selected", "true")
+        expect(page.locator(".throughput-progress")).to_be_visible()
+        overview.click()
+        expect(cards).to_have_count(3)
         search.fill("khach hang")
         page.keyboard.press("Enter")
         expect(page.locator("#customers")).to_be_in_viewport()
-        active_view(page, "customers")
+        active_view(page, "production")
         overview.click()
         expect(page.locator("#dashboard-title")).to_be_in_viewport()
         search.fill("nguon du lieu")
         page.keyboard.press("Enter")
         expect(page.locator("#data-quality")).to_have_attribute("open", "")
-        active_view(page, "overview")
+        active_view(page, "production")
         overview.click()
         expect(page.locator("#dashboard-title")).to_be_in_viewport()
         toggle = page.get_by_role("button", name="Bộ lọc", exact=True)
@@ -315,7 +336,7 @@ def main():
         expect(page.locator("#data-quality")).to_have_attribute("open", "")
         expect(page.locator("#data-quality")).to_be_in_viewport()
         expect(menu).to_have_attribute("aria-expanded", "false")
-        active_view(page, "overview")
+        active_view(page, "production")
         overview.click()
         menu.click()
         with page.expect_response(lambda r: urlparse(r.url).path == "/api/dashboard"):
@@ -373,7 +394,7 @@ def main():
         assert not errors and not auth["unexpected"], (errors, auth["unexpected"])
         browser.close()
     print(json.dumps({"status": "passed", "data": "synthetic", "viewports": 9,
-                      "checks": ["compact navigation", "keyboard labels", "report anchors", "search", "menu",
+                      "checks": ["compact navigation", "keyboard labels", "report tabs", "cargo lookup", "plan progress", "search", "menu",
                                  "quick periods", "filters", "select pickers", "chart types", "day detail", "scope",
                                  "planning/back", "account", "role and terminal access"]}))
 

@@ -1,0 +1,161 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Search } from 'lucide-react';
+import { apiRequest } from '../api-client';
+import { formatValue as fmt, invoiceLabels, sites } from '../business-report';
+import './BusinessInvoices.css';
+
+const reasons = {
+  all: 'Tất cả các dòng',
+  unknown: 'Chưa xác định mặt hàng',
+  inferred: 'Suy ra từ mô tả hoặc dịch vụ',
+  alias: 'Khớp mã ngoài danh mục',
+  direct: 'Có mã mặt hàng Bravo',
+  service: 'Dịch vụ không gắn mặt hàng',
+};
+
+const issues = {
+  unrecognized_code: 'Mã nhóm hàng chưa ghép được với danh mục',
+  adjustment: 'Cần kiểm tra hóa đơn được điều chỉnh',
+  status: 'Trạng thái hóa đơn chưa cho phép suy ra mặt hàng',
+  values: 'Số lượng hoặc thành tiền trống, bằng 0 hoặc âm',
+  ambiguous: 'Có mã chưa khớp, diễn giải ngoại lệ hoặc nhiều mặt hàng',
+  no_description: 'Thiếu cả mã nhóm hàng và diễn giải',
+  unmatched: 'Dịch vụ và diễn giải chưa đủ để xác định mặt hàng',
+};
+
+function Line({ line }) {
+  const status = invoiceLabels[line.status] ?? 'Chưa rõ trạng thái';
+  return <tr>
+    <th scope="row">
+      {line.number || 'Trống số HĐĐT'}
+      <small>{line.date.split('-').reverse().join('/')} · {sites[line.unit]}</small>
+      <small>{status}</small>
+    </th>
+    <td data-label="Dịch vụ" className="biz-text">
+      {line.service || 'Thiếu tên dịch vụ'}
+      <small>{line.category || 'Chưa rõ khoản mục'}</small>
+      {line.vat_mismatch && <small className="inv-flag">Chứng từ lệch VAT</small>}
+    </td>
+    <td data-label="Mặt hàng" className="biz-text">
+      {line.cargo || reasons[line.classification]}
+      {line.classification === 'unknown'
+        ? <small className="inv-flag">{issues[line.reason] ?? 'Chưa đủ căn cứ để gắn mặt hàng'}</small>
+        : line.cargo && <small>{reasons[line.classification]}</small>}
+    </td>
+    <td data-label="Số lượng">{fmt(line.quantity)} {line.uom}</td>
+    <td data-label="Trước VAT">{fmt(line.net)}</td>
+    <td data-label="VAT">{fmt(line.vat)}</td>
+  </tr>;
+}
+
+function SearchPanel({ ctx, missingOnly, onForbidden }) {
+  const [classification, setClassification] = useState(missingOnly ? 'unknown' : 'all');
+  const [number, setNumber] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = useRef(null);
+
+  useEffect(() => () => active.current?.abort(), []);
+
+  function reset() {
+    setResult(null);
+    setError('');
+  }
+
+  async function search(page, revision = result?.revision) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setError('');
+    setBusy(true);
+    try {
+      const body = {
+        report_id: ctx.report.report_id, mode: ctx.mode, month: Number(ctx.period || 0), page,
+        number: number.trim(), classification, revision,
+      };
+      const data = await apiRequest('/business/invoices/search', {
+        method: 'POST', signal: controller.signal, body,
+      });
+      if (data?.report_id !== body.report_id || data.page !== page || !Array.isArray(data.lines)
+          || !data.revision || (body.revision && body.revision !== data.revision)) {
+        throw new Error('Dữ liệu tra cứu đã thay đổi. Vui lòng tải lại báo cáo.');
+      }
+      if (!controller.signal.aborted) setResult(data);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setResult(null);
+      if (e.status === 401 || e.status === 403) return onForbidden(e.message);
+      if (e.status === 422) setError('Kiểm tra kỳ báo cáo và số hóa đơn điện tử.');
+      else setError(e.status || !e.code ? e.message : 'Chưa kết nối được máy chủ. Hãy thử tra cứu lại.');
+    } finally {
+      if (!controller.signal.aborted) {
+        active.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  return <>
+    <form className="biz-row inv-search" onSubmit={(event) => {
+      event.preventDefault();
+      setResult(null);
+      search(1, null);
+    }}>
+      <label>Phân loại
+        <select disabled={busy} value={classification} onChange={event => {
+          setClassification(event.target.value);
+          reset();
+        }}>
+          {Object.entries(reasons).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+      <label>Số hóa đơn điện tử
+        <input type="text" maxLength={50} autoComplete="off" placeholder="Để trống để xem tất cả"
+          disabled={busy} value={number} onChange={event => {
+            setNumber(event.target.value);
+            reset();
+          }}/>
+      </label>
+      <button className="biz-accent" disabled={busy} type="submit">
+        <Search size={16} aria-hidden="true"/>{busy ? 'Đang tra cứu…' : 'Tra cứu'}
+      </button>
+    </form>
+    <p className="inv-help">Tra cứu theo số hóa đơn đầy đủ. Mỗi dòng là một dịch vụ, một hóa đơn có thể có nhiều dòng.</p>
+    {error && <p role="alert" className="biz-error">{error}</p>}
+    {result && <div aria-busy={busy}>
+      <div className="biz-page inv-pagination">
+        <span role="status">{result.total
+          ? fmt(result.total) + ' dòng · Trang ' + result.page + '/' + result.pages
+          : 'Không có dòng phù hợp.'}</span>
+        {result.pages > 1 && <>
+          <button type="button" aria-label="Trang hóa đơn trước" disabled={busy || result.page <= 1}
+            onClick={() => search(result.page-1)}><ArrowLeft size={16}/></button>
+          <button type="button" aria-label="Trang hóa đơn sau" disabled={busy || result.page >= result.pages}
+            onClick={() => search(result.page+1)}><ArrowRight size={16}/></button>
+        </>}
+      </div>
+      {!!result.lines.length && <div className="biz-scroll" role="region" aria-label="Chi tiết hóa đơn" tabIndex={0}>
+        <table>
+          <thead><tr>{['Hóa đơn', 'Dịch vụ', 'Mặt hàng', 'Số lượng', 'Trước VAT', 'VAT'].map(title =>
+            <th key={title} scope="col">{title}</th>)}</tr></thead>
+          <tbody>{result.lines.map((line, i) => <Line key={i} line={line}/>)}</tbody>
+        </table>
+      </div>}
+    </div>}
+  </>;
+}
+
+export default function BusinessInvoices({ ctx, missingOnly = false, onForbidden, enabled }) {
+  const block = useRef(null);
+  useEffect(() => {
+    if (missingOnly) block.current?.scrollIntoView({ block: 'center' });
+  }, [missingOnly]);
+  return <section ref={block} className="biz-block biz-invoices">
+    <h2>Tra cứu dòng hóa đơn · {ctx.name}</h2>
+    {enabled
+      ? <SearchPanel key={[ctx.report.report_id, ctx.asOf, ctx.period, ctx.mode, missingOnly].join(':')}
+          ctx={ctx} missingOnly={missingOnly} onForbidden={onForbidden}/>
+      : <p className="inv-help">Chỉ có số tổng hợp. Tra cứu từng dòng cần kết nối trực tiếp với Bravo và báo cáo đã cập nhật.</p>}
+  </section>;
+}

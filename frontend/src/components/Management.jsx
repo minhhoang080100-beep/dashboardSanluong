@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
-import { Check, ClipboardList, Download, Eye, EyeOff, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Fragment, createContext, useContext, useEffect, useId, useRef, useState } from 'react';
+import { Activity, Archive, ChartNoAxesCombined, Check, ClipboardCheck, ClipboardList, DatabaseBackup, Download, Eye, EyeOff, History, KeyRound, ListChecks, Plus, RefreshCw, SlidersHorizontal, Trash2, Upload, Users } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api-client.js';
 import { productionScopeLabel } from '../production-scope.js';
 import { reportSelectionForPlan } from '../throughput-progress.js';
 import { COMPARISONS, formatDate, formatNumber, formatTimestamp, todayInVietnam } from '../dashboard-data.js';
 import { buildPlanUpdatePayload, buildUserPayload, canManage, sameClosedReportScope, ISSUE_LABELS, ISSUE_STATUS_LABELS, MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, METRIC_LABELS, PLAN_PERIOD_LABELS, PLAN_STATUS_LABELS, PLAN_TERMINALS, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, parseVietnamesePlanAmount, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from '../management-data.js';
 import PlanMilestones from './PlanMilestones.jsx';
+import ThroughputProgress from './ThroughputProgress.jsx';
 import BackupStatus from './BackupStatus.jsx';
 import { canCreatePlan, canApprovePlan, canDeletePlan } from '../plan-permissions.js';
 import { PlanPermissionsField, AdminAudit } from './AdminGovernance.jsx';
@@ -31,7 +32,11 @@ function useResource(path, apiBase, revision = 0) {
   return !path ? { data: null, loading: false, error: '' } : resource.key === key ? resource : { data: null, loading: true, error: '' };
 }
 
+// Every editor shares the same navigation guard. Count overlapping requests.
+const PendingTasks = createContext(null);
+
 function useTask() {
+  const setPending = useContext(PendingTasks);
   const [state, setState] = useState({ busy: false, error: '', message: '' });
   const active = useRef(true);
   const controller = useRef(null);
@@ -43,6 +48,7 @@ function useTask() {
     if (controller.current) return { ok: false };
     const current = new AbortController();
     controller.current = current;
+    setPending((count) => count + 1);
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; current.abort(); }, 45000);
     setState({ busy: true, error: '', message: '' });
@@ -56,6 +62,7 @@ function useTask() {
       return { ok: false };
     } finally {
       controller.current = null;
+      setPending((count) => count - 1);
       clearTimeout(timer);
     }
   }
@@ -84,15 +91,17 @@ function Pager({ page, pageSize = 25, total, onChange, disabled = false }) {
   return <div className="management-pagination"><span>Trang {page}/{pages} · {formatNumber(total, 0)} mục</span><div><button className="button" type="button" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}>Trước</button><button className="button" type="button" disabled={disabled || page >= pages} onClick={() => onChange(page + 1)}>Sau</button></div></div>;
 }
 
-function PlanProgress({ report, filters, apiBase, revision }) {
+function PlanProgress({ report, filters, apiBase }) {
+  const [revision, setRevision] = useState(0);
   const eligibility = planPeriodEligibility(filters);
   const reportId = report?.meta?.report_id;
   const resource = useResource(reportId && eligibility.eligible ? `/reports/${encodeURIComponent(reportId)}/plan-progress` : null, apiBase, revision);
   return <section className="management-card"><h3>Thực hiện so với kế hoạch tháng</h3>
-    <p className="management-caption">Thực hiện từ {formatDate(filters.start_date)} đến {formatDate(filters.end_date)} · Kế hoạch cả tháng</p>
+    <p className="management-caption">Đối chiếu riêng theo từng xí nghiệp · Thực hiện từ {formatDate(filters.start_date)} đến {formatDate(filters.end_date)} · Kế hoạch cả tháng</p>
     {!reportId ? <p className="management-empty">Tải báo cáo sản lượng để đối chiếu kế hoạch.</p> : !eligibility.eligible ? <p className="management-empty">Chọn từ đầu tháng đến ngày cần xem trong cùng tháng để đối chiếu kế hoạch tháng.</p> : <>
-      <ResourceState resource={resource} />
-      {resource.data && (resource.data.eligible && Array.isArray(resource.data.rows) ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng thực hiện kế hoạch tháng"><table><thead><tr><th>Xí nghiệp</th><th>Chỉ tiêu</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Còn lại</th><th>Đối chiếu</th></tr></thead><tbody>{resource.data.rows.map((row) => <tr key={`${row.terminal}/${row.metric}`}><th scope="row">{row.terminal_name || MANAGEMENT_TERMINALS[row.terminal]}</th><td>{METRIC_LABELS[row.metric] || row.metric}{row.plan_version && <small>Phiên bản {row.plan_version}</small>}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : `${formatNumber(row.completion_percent, 1)}%`}</td><td>{formatNumber(row.remaining)}</td><td>{{ ready: 'Đủ dữ liệu', missing_plan: 'Chưa có kế hoạch duyệt', incomplete_actual: 'Chưa đủ số liệu', zero_target: 'Kế hoạch bằng 0' }[row.status] || '—'}</td></tr>)}</tbody></table></div> : <p className="management-empty">{resource.data.reason || 'Chưa có kế hoạch phù hợp với kỳ báo cáo.'}</p>)}
+      <ResourceState resource={resource} onRetry={() => setRevision((value) => value + 1)} />
+      {resource.data && (resource.data.eligible && Array.isArray(resource.data.rows) && resource.data.rows.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng thực hiện kế hoạch tháng"><table><thead><tr><th>Xí nghiệp</th><th>Chỉ tiêu</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Còn lại</th><th>Đối chiếu</th></tr></thead><tbody>{resource.data.rows.map((row) => <tr key={`${row.terminal}/${row.metric}`}><th scope="row">{row.terminal_name || MANAGEMENT_TERMINALS[row.terminal]}</th><td>{METRIC_LABELS[row.metric] || row.metric}{row.plan_version && <small>Phiên bản {row.plan_version}</small>}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : <span className="plan-completion">{formatNumber(row.completion_percent, 1)}%
+          <progress aria-hidden="true" max="100" value={Math.max(0, Math.min(100, row.completion_percent))} /></span>}</td><td>{formatNumber(row.remaining)}</td><td>{{ ready: 'Đủ dữ liệu', missing_plan: 'Chưa có kế hoạch duyệt', incomplete_actual: 'Chưa đủ số liệu', zero_target: 'Kế hoạch bằng 0' }[row.status] || '—'}</td></tr>)}</tbody></table></div> : <p className="management-empty">{resource.data.reason || 'Chưa có kế hoạch phù hợp với kỳ báo cáo.'}</p>)}
     </>}
   </section>;
 }
@@ -270,13 +279,16 @@ function PlanDeleteDialog({ plan, trigger, fallbackFocus, apiBase, onDeleted, on
   </dialog>;
 }
 
-function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType }) {
+function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType, active, approvalOnly = false }) {
+  const canWrite = !approvalOnly && canCreatePlan(user);
   const panelId = useId();
   const terminals = userTerminals(user);
   const [listPeriod, setListPeriod] = useState(() => planDateDefaults(filters.start_date, filters.end_date));
   const [terminal, setTerminal] = useState('all');
   const [periodType, setPeriodType] = useState('all');
-  const [planState, setPlanState] = useState('all');
+  const [filtersOpen, setFiltersOpen] = useState(null);
+  const [listState, setPlanState] = useState('all');
+  const planState = approvalOnly ? 'draft' : listState;
   const [referenceQuery, setReferenceQuery] = useState('');
   const [referenceDraft, setReferenceDraft] = useState('');
   const [page, setPage] = useState(1);
@@ -306,10 +318,11 @@ function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType 
   let periodError = '';
   try { if (!['all', 'voyage'].includes(periodType)) periodQuery = planPeriodFields({ ...listPeriod, period_type: periodType }); }
   catch (error) { periodError = error.message; }
-  const result = itemsOrError(useResource(periodError ? null : queryPath('/plans', { ...periodQuery, period_type: periodType === 'all' ? undefined : periodType, terminal, page, page_size: 25, include_deleted: includeDeleted || undefined, version_scope: ['current', 'previous'].includes(planState) ? planState : undefined, status: ['draft', 'approved', 'cancelled'].includes(planState) ? planState : undefined, q: referenceQuery || undefined }), apiBase, revision));
+  const result = itemsOrError(useResource(!active || periodError ? null : queryPath('/plans', { ...periodQuery, period_type: periodType === 'all' ? undefined : periodType, terminal, page, page_size: 25, include_deleted: includeDeleted || undefined, version_scope: ['current', 'previous'].includes(planState) ? planState : undefined, status: ['draft', 'approved', 'cancelled'].includes(planState) ? planState : undefined, q: referenceQuery || undefined }), apiBase, revision));
   const refresh = () => setRevision((value) => value + 1);
   const changePeriod = (key, value) => { setListPeriod((current) => ({ ...current, [key]: value })); setPage(1); };
-  const hasListFilters = periodType !== 'all' || terminal !== 'all' || includeDeleted || planState !== 'all' || Boolean(referenceQuery);
+  const hasListFilters = periodType !== 'all' || terminal !== 'all' || includeDeleted || (!approvalOnly && planState !== 'all') || Boolean(referenceQuery);
+  const showFilters = (filtersOpen ?? hasListFilters) || Boolean(periodError);
   function clearListFilters() {
     setPeriodType('all'); setTerminal('all'); setIncludeDeleted(false); setPlanState('all'); setReferenceQuery(''); setReferenceDraft(''); setPage(1);
   }
@@ -358,7 +371,13 @@ function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType 
   async function approve(plan) {
     setTaskTarget('approve');
     const outcome = await task.run((signal) => apiRequest(`/plans/${encodeURIComponent(plan.id)}/approve`, { method: 'POST', body: { expected_revision: plan.revision || 1 }, signal, baseUrl: apiBase }), 'Đã duyệt kế hoạch.');
-    if (outcome.ok) { setLastApproved(outcome.result); setPlanState('all'); setPage(1); refresh(); }
+    if (outcome.ok) {
+      setLastApproved(outcome.result);
+      setPlanState('all');
+      setPage(approvalOnly && result.items.length === 1 ? Math.max(1, page - 1) : approvalOnly ? page : 1);
+      if (approvalOnly) setHistoryId(null);
+      refresh();
+    }
   }
   function deleted(plan) {
     setDeleting(null);
@@ -372,8 +391,15 @@ function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType 
     refresh();
   }
   return <div className="management-stack">
-    <section className="management-card plans-section"><div className="management-heading plan-list-heading"><div className="plan-list-title"><h3 ref={listHeading} tabIndex={-1}>Danh sách kế hoạch</h3><p className="plan-list-subtitle">Cảng Nghệ Tĩnh · Các kỳ và phiên bản</p></div><div className="management-actions plan-header-actions">{canCreatePlan(user) && <><button ref={createTrigger} className="button primary" type="button" aria-expanded={createOpen} aria-controls={`${panelId}-create`} disabled={task.busy || !terminals.length} onClick={() => openCreate()}><Plus size={15} aria-hidden="true" />Tạo kế hoạch</button><button ref={importTrigger} className="button" type="button" aria-expanded={importOpen} aria-controls={`${panelId}-import`} onClick={openImport}><Upload size={15} aria-hidden="true" />Nhập Excel</button></>}<button className="button" type="button" onClick={refresh} disabled={result.resource.loading}><RefreshCw size={15} aria-hidden="true" />Tải lại</button></div></div>
-      <div className="plan-filter-panel">
+    <section className="management-card plans-section"><div className="management-heading plan-list-heading"><div className="plan-list-title"><h3 ref={listHeading} tabIndex={-1}>{approvalOnly ? 'Bản nháp chờ duyệt' : 'Danh sách kế hoạch'}</h3>
+        <p className="plan-list-subtitle">{approvalOnly ? 'Kiểm tra chỉ tiêu, văn bản và lịch sử trước khi duyệt.' : 'Cảng Nghệ Tĩnh · Các kỳ và phiên bản'}</p></div><div className="management-actions plan-header-actions">{canWrite && <><button ref={createTrigger} className="button primary" type="button" aria-expanded={createOpen} aria-controls={`${panelId}-create`} disabled={task.busy || !terminals.length} onClick={() => openCreate()}><Plus size={15} aria-hidden="true" />Tạo kế hoạch</button><button ref={importTrigger} className="button" type="button" aria-expanded={importOpen} aria-controls={`${panelId}-import`} onClick={openImport}><Upload size={15} aria-hidden="true" />Nhập Excel</button></>}<button className="button" type="button" onClick={refresh} disabled={result.resource.loading}><RefreshCw size={15} aria-hidden="true" />Tải lại</button>
+        <button type="button" className="button plan-filter-toggle" aria-expanded={showFilters}
+          aria-controls={`${panelId}-filters`} disabled={Boolean(periodError)} onClick={() => setFiltersOpen(!showFilters)}>
+          <SlidersHorizontal size={15} aria-hidden="true" />{showFilters ? 'Ẩn bộ lọc' : hasListFilters ? 'Đang lọc' : 'Bộ lọc'}
+        </button>
+      </div></div>
+      <div id={`${panelId}-filters`} className="plan-filter-panel" data-approval={approvalOnly || undefined}
+        data-expanded={showFilters} data-period={periodType}>
       <div className="management-filters plan-list-filters" data-period={periodType}><label className="plan-kind-filter">Danh sách kế hoạch<select value={periodType} onChange={(event) => { setPeriodType(event.target.value); setPage(1); }}><option value="all">Tất cả kế hoạch</option>{Object.entries(PLAN_PERIOD_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         {!['all', 'voyage'].includes(periodType) && <div className="plan-period-filter" data-paired={['quarter', 'custom'].includes(periodType)}>
         {periodType === 'week' && <WeekField value={listPeriod.week} onChange={(week) => changePeriod('week', week)} label="Tuần kế hoạch" />}
@@ -384,20 +410,20 @@ function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType 
         </div>}
         <label className="plan-terminal-filter">Xí nghiệp<select value={terminal} onChange={(event) => { setTerminal(event.target.value); setPage(1); }}><option value="all">Trong phạm vi được cấp</option>{terminals.map((item) => <option value={item} key={item}>{MANAGEMENT_TERMINALS[item]}</option>)}</select></label></div>
       <form className="plan-list-secondary-filters" onSubmit={(event) => { event.preventDefault(); setReferenceQuery(referenceDraft.trim()); setPage(1); }}>
-        <label>Trạng thái kế hoạch<select value={planState} onChange={(event) => { setPlanState(event.target.value); setPage(1); }}><option value="all">Tất cả trạng thái</option><option value="current">Đang áp dụng</option><option value="draft">Bản nháp</option><option value="approved">Đã duyệt — mọi phiên bản</option><option value="previous">Phiên bản trước</option><option value="cancelled">Đã hủy</option></select></label>
-        <div className="plan-reference-search"><label htmlFor={`${panelId}-search`}>Tìm theo văn bản</label><div><input id={`${panelId}-search`} type="search" maxLength={200} placeholder="Nhập số hoặc tên văn bản" value={referenceDraft} onChange={(event) => setReferenceDraft(event.target.value)} /><button type="submit" className="button">Tìm</button>{hasListFilters && result.items.length > 0 && <button type="button" className="button" onClick={clearListFilters}>Bỏ bộ lọc</button>}</div></div>
+        {!approvalOnly && <label>Trạng thái kế hoạch<select value={planState} onChange={(event) => { setPlanState(event.target.value); setPage(1); }}><option value="all">Tất cả trạng thái</option><option value="current">Đang áp dụng</option><option value="draft">Bản nháp</option><option value="approved">Đã duyệt — mọi phiên bản</option><option value="previous">Phiên bản trước</option><option value="cancelled">Đã hủy</option></select></label>}
+        <div className="plan-reference-search"><label htmlFor={`${panelId}-search`}>Tìm theo văn bản</label><div><input id={`${panelId}-search`} type="search" maxLength={200} placeholder="Nhập số hoặc tên văn bản" value={referenceDraft} onChange={(event) => setReferenceDraft(event.target.value)} /><button type="submit" className="button">Tìm</button></div></div>
       </form>
-      <div className="plan-filter-footer"><span className="plan-list-count" role="status">{periodError ? 'Kiểm tra kỳ đã chọn' : result.resource.loading ? 'Đang tải danh sách…' : result.resource.error ? 'Chưa tải được danh sách' : Number.isInteger(result.resource.data?.total) ? `${formatNumber(result.resource.data.total, 0)} phiên bản kế hoạch` : 'Danh sách kế hoạch'}</span><label className="plan-deleted-toggle"><input type="checkbox" checked={includeDeleted} onChange={(event) => { setIncludeDeleted(event.target.checked); setPage(1); }} />Hiện kế hoạch đã xóa</label></div>
+      <div className="plan-filter-footer"><span className="plan-list-count" role="status">{periodError ? 'Kiểm tra kỳ đã chọn' : result.resource.loading ? 'Đang tải danh sách…' : result.resource.error ? 'Chưa tải được danh sách' : Number.isInteger(result.resource.data?.total) ? `${formatNumber(result.resource.data.total, 0)} ${approvalOnly ? 'bản nháp' : 'phiên bản kế hoạch'}` : 'Danh sách kế hoạch'}</span>{hasListFilters && result.items.length > 0 && <button type="button" className="button" onClick={clearListFilters}>Bỏ bộ lọc</button>}{!approvalOnly && <label className="plan-deleted-toggle"><input type="checkbox" checked={includeDeleted} onChange={(event) => { setIncludeDeleted(event.target.checked); setPage(1); }} />Hiện kế hoạch đã xóa</label>}</div>
       {periodError && <p className="management-error" role="alert">{periodError}</p>}
       </div>
       {editing && <PlanEditor key={`${editing.id}/${editing.revision}`} plan={editing} terminals={terminals} apiBase={apiBase} onSaved={() => { setEditing(null); refresh(); }} onCancel={() => setEditing(null)} />}
       {cancelling && <PlanCancel key={cancelling.id} plan={cancelling} apiBase={apiBase} onSaved={() => { setCancelling(null); refresh(); }} onCancel={() => setCancelling(null)} />}
-      {historyId && <PlanHistory key={historyId} id={historyId} apiBase={apiBase} onClose={() => setHistoryId(null)} />}
-      {canCreatePlan(user) && <><details id={`${panelId}-create`} ref={createEditor} className="management-editor plan-entry-editor" hidden={!createOpen} open={createOpen} onToggle={(event) => changeCreateOpen(event.currentTarget.open)}><summary onClick={(event) => { if (task.busy) event.preventDefault(); }}><span>Tạo phiên bản kế hoạch</span><small>Bấm để thu gọn</small></summary>{copiedPlan && <p className="management-caption">Tạo bản mới từ phiên bản {copiedPlan.version} · {copiedPlan.reference}. Phiên bản đã duyệt được giữ nguyên; bản mới cần được duyệt trước khi áp dụng.</p>}<form className="management-form" noValidate onSubmit={createPlan}>
+      {active && historyId && <PlanHistory key={historyId} id={historyId} apiBase={apiBase} onClose={() => setHistoryId(null)} />}
+      {canWrite && <><details id={`${panelId}-create`} ref={createEditor} className="management-editor plan-entry-editor" hidden={!createOpen} open={createOpen} onToggle={(event) => changeCreateOpen(event.currentTarget.open)}><summary onClick={(event) => { if (task.busy) event.preventDefault(); }}><span>Tạo phiên bản kế hoạch</span><small>Bấm để thu gọn</small></summary>{copiedPlan && <p className="management-caption">Tạo bản mới từ phiên bản {copiedPlan.version} · {copiedPlan.reference}. Phiên bản đã duyệt được giữ nguyên; bản mới cần được duyệt trước khi áp dụng.</p>}<form className="management-form" noValidate onSubmit={createPlan}>
         <PlanFields form={form} setForm={(value) => { setForm(value); task.clearError(); }} terminals={terminals} apiBase={apiBase} disabled={task.busy} errors={{ ...(taskTarget === 'create' ? task.fieldErrors : {}), ...(attempted ? entry.errors : {}) }} />
         {attempted && !entry.payload && <p className="plan-field-error management-wide" role="alert">Chưa lưu. Vui lòng kiểm tra các mục được đánh dấu.</p>}
         {taskTarget === 'create' && <div className="management-wide"><TaskState task={task} /></div>}
-        {lastCreated && <div className="management-success management-wide" role="status"><p>Đã lưu bản nháp {planPeriodLabel(lastCreated)} · {lastCreated.reference}. Chọn “Duyệt” trong danh sách để áp dụng.</p><button className="button" type="button" disabled={!result.items.some((plan) => plan.id === lastCreated.id)} onClick={() => { const row = document.getElementById(`saved-plan-${lastCreated.id}`); row?.scrollIntoView({ block: 'center' }); row?.focus(); }}>Xem bản nháp vừa lưu</button></div>}
+        {lastCreated && <div className="management-success management-wide" role="status"><p>Đã lưu bản nháp {planPeriodLabel(lastCreated)} · {lastCreated.reference}. Kế hoạch sẽ được áp dụng sau khi duyệt.</p><button className="button" type="button" disabled={!result.items.some((plan) => plan.id === lastCreated.id)} onClick={() => { const row = document.getElementById(`saved-plan-${lastCreated.id}`); row?.scrollIntoView({ block: 'center' }); row?.focus(); }}>Xem bản nháp vừa lưu</button></div>}
         <div className="management-actions management-wide"><button className="button primary" type="submit" disabled={task.busy || !terminals.length}><Plus size={15} />{task.busy && taskTarget === 'create' ? 'Đang lưu…' : 'Lưu bản nháp'}</button><span>Lưu nháp → Duyệt → Xem tiến độ đúng kỳ</span></div>
       </form></details><PlanImport id={`${panelId}-import`} editorRef={importEditor} open={importOpen} onOpenChange={changeImportOpen} apiBase={apiBase} terminals={terminals} onImported={refresh} /></>}
       <div className="plan-results">
@@ -414,19 +440,20 @@ function PlansPanel({ user, filters, apiBase, onSelectPlan, preferredPeriodType 
           <td role="cell" className="plan-amount-cell"><span className="plan-cell-label" aria-hidden="true">Kế hoạch</span><strong>{planAmountInput(plan.amount_decimal ?? plan.amount) || formatNumber(plan.amount)}</strong></td>
           <td role="cell" className="plan-version-cell"><span className="plan-cell-label" aria-hidden="true">Phiên bản</span>{plan.version}</td>
           <td role="cell"><span className="plan-cell-label" aria-hidden="true">Trạng thái</span><span className={`management-status status-${plan.is_deleted ? 'deleted' : plan.status}`}>{plan.is_deleted ? 'Đã xóa' : PLAN_STATUS_LABELS[plan.status] || plan.status}</span>{plan.is_deleted ? <small>{formatTimestamp(plan.deleted_at)}</small> : plan.status === 'approved' && plan.is_current === false && <small>Phiên bản trước</small>}</td>
-          <td role="cell" className="plan-reference-cell"><span className="plan-cell-label" aria-hidden="true">Văn bản</span>{plan.reference}</td>
+          <td role="cell" className="plan-reference-cell"><span className="plan-cell-label" aria-hidden="true">Văn bản</span>{plan.reference}
+            {approvalOnly && <small>Người lập · {plan.created_by_name || (plan.created_by ? `#${plan.created_by}` : 'Chưa có thông tin')}</small>}</td>
           <td role="cell" className="plan-actions-cell"><span className="plan-cell-label" aria-hidden="true">Thao tác</span><div className="management-row-actions">
             {!plan.is_deleted && <>
-              {canApprovePlan(user) && plan.status === 'draft' && <button className="button" type="button" disabled={task.busy || Boolean(editing || cancelling) || plan.can_approve === false} title={plan.approval_block_reason || undefined} onClick={() => approve(plan)}><Check size={14} />Duyệt</button>}
-              {canCreatePlan(user) && plan.status === 'draft' && <><button className="button" type="button" disabled={task.busy} onClick={() => { setCancelling(null); setEditing(plan); }}>Sửa nháp</button><button className="button" type="button" disabled={task.busy} onClick={() => { setEditing(null); setCancelling(plan); }}>Hủy nháp</button></>}
-              {canCreatePlan(user) && plan.status === 'approved' && <button className="button" type="button" disabled={task.busy || Boolean(editing || cancelling)} onClick={() => openCreate(plan)}>Tạo phiên bản mới</button>}
+              {canApprovePlan(user) && plan.status === 'draft' && <button className={approvalOnly ? 'button primary' : 'button'} type="button" disabled={task.busy || Boolean(editing || cancelling) || plan.can_approve === false} title={plan.approval_block_reason || undefined} onClick={() => approve(plan)}><Check size={14} />Duyệt</button>}
+              {canWrite && plan.status === 'draft' && <><button className="button" type="button" disabled={task.busy} onClick={() => { setCancelling(null); setEditing(plan); }}>Sửa nháp</button><button className="button" type="button" disabled={task.busy} onClick={() => { setEditing(null); setCancelling(plan); }}>Hủy nháp</button></>}
+              {canWrite && plan.status === 'approved' && <button className="button" type="button" disabled={task.busy || Boolean(editing || cancelling)} onClick={() => openCreate(plan)}>Tạo phiên bản mới</button>}
               {plan.status === 'approved' && plan.is_current === true && plan.metric === 'tonnage' && plan.period_type !== 'voyage' && onSelectPlan && <PlanProgressButton plan={plan} onSelectPlan={onSelectPlan} />}
             </>}
             <button className="button" type="button" onClick={() => setHistoryId(plan.id)}>Lịch sử</button>
-            {canDeletePlan(user, plan) && <button className="button plan-delete-button" type="button" disabled={task.busy} title={plan.delete_block_reason || undefined} onClick={(event) => { setDeletedMessage(''); setDeleting({ plan, trigger: event.currentTarget }); }}><Trash2 size={14} aria-hidden="true" />Xóa</button>}
+            {!approvalOnly && canDeletePlan(user, plan) && <button className="button plan-delete-button" type="button" disabled={task.busy} title={plan.delete_block_reason || undefined} onClick={(event) => { setDeletedMessage(''); setDeleting({ plan, trigger: event.currentTarget }); }}><Trash2 size={14} aria-hidden="true" />Xóa</button>}
           </div>{plan.status === 'draft' && plan.approval_block_reason && <small>{plan.approval_block_reason}</small>}</td>
         </tr>)}</tbody>
-      </table></div><Pager page={page} total={result.resource.data.total || 0} onChange={setPage} /></> : <div className="plan-list-empty"><span className="plan-empty-icon"><ClipboardList size={25} aria-hidden="true" /></span><h4>{hasListFilters ? 'Không có kế hoạch phù hợp' : 'Chưa có kế hoạch'}</h4><p>Chưa có kế hoạch trong kỳ và phạm vi đã chọn.</p>{hasListFilters && <button className="button" type="button" onClick={clearListFilters}>Bỏ bộ lọc</button>}</div>)}
+      </table></div><Pager page={page} total={result.resource.data.total || 0} onChange={setPage} /></> : <div className="plan-list-empty"><span className="plan-empty-icon"><ClipboardList size={25} aria-hidden="true" /></span><h4>{hasListFilters ? 'Không có kế hoạch phù hợp' : approvalOnly ? 'Không có bản nháp chờ duyệt' : 'Chưa có kế hoạch'}</h4><p>{approvalOnly ? 'Không có bản nháp trong kỳ và phạm vi đã chọn.' : 'Chưa có kế hoạch trong kỳ và phạm vi đã chọn.'}</p>{hasListFilters && <button className="button" type="button" onClick={clearListFilters}>Bỏ bộ lọc</button>}</div>)}
       </div>
       {deleting && <PlanDeleteDialog plan={deleting.plan} trigger={deleting.trigger} fallbackFocus={listHeading.current} apiBase={apiBase} onDeleted={deleted} onClose={() => setDeleting(null)} onReload={refresh} />}
     </section>
@@ -456,12 +483,11 @@ function IssueEditor({ row, issue, user, apiBase, onSaved }) {
   </div>;
 }
 
-function ReconciliationPanel({ user, filters, report, apiBase, onReportChange }) {
+function ReconciliationPanel({ user, report, apiBase, onReportChange }) {
   const [issue, setIssue] = useState('missing_weight');
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState(null);
   const [revision, setRevision] = useState(0);
-  const [monthlyOpen, setMonthlyOpen] = useState(false);
   const reportId = report?.meta?.report_id;
   const resource = useResource(reportId ? queryPath(`/reports/${encodeURIComponent(reportId)}/operations`, { issue, page, page_size: 25 }) : null, apiBase, revision);
   const operations = resource.data?.operations;
@@ -481,7 +507,6 @@ function ReconciliationPanel({ user, filters, report, apiBase, onReportChange })
       })}</tbody></table></div><Pager page={page} total={operations.total} onChange={(value) => { setPage(value); setExpanded(null); }} /></> : <p className="management-empty">Không có dòng dữ liệu thuộc nội dung đối soát đã chọn.</p>)}
     </>}
   </section>
-    <details className="management-secondary-progress" onToggle={(event) => setMonthlyOpen(event.currentTarget.open)}><summary>Kế hoạch tháng theo từng xí nghiệp (tấn, TEU)</summary>{monthlyOpen && <><p className="management-caption">Bảng này đối chiếu kế hoạch riêng của từng xí nghiệp, không sử dụng chỉ tiêu toàn công ty.</p><PlanProgress report={report} filters={filters} apiBase={apiBase} revision={revision} /></>}</details>
   </div>;
 }
 
@@ -536,7 +561,7 @@ function UsersPanel({ user, apiBase }) {
     const outcome = await task.run((signal) => apiRequest(`/users/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { is_active: !item.is_active }, signal, baseUrl: apiBase }), item.is_active ? 'Đã khóa tài khoản.' : 'Đã mở tài khoản.');
     if (outcome.ok) refresh();
   }
-  return <section className="management-card"><div className="management-heading"><h3>Tài khoản nội bộ</h3><button className="button" type="button" onClick={refresh} disabled={result.resource.loading}><RefreshCw size={15} />Tải lại</button></div>
+  return <section className="management-card users-section"><div className="management-heading"><h3>Tài khoản nội bộ</h3><button className="button" type="button" onClick={refresh} disabled={result.resource.loading}><RefreshCw size={15} />Tải lại</button></div>
     {editing && <UserEditor key={editing.id} item={editing} user={user} apiBase={apiBase} onSaved={() => { setEditing(null); refresh(); }} onCancel={() => setEditing(null)} />}
     <TemporaryPassword result={password} onDismiss={() => setPassword(null)} />
     <details className="management-editor"><summary>Tạo tài khoản</summary><form className="management-form" onSubmit={createUser}>
@@ -546,12 +571,40 @@ function UsersPanel({ user, apiBase }) {
       <PlanPermissionsField role={form.role} value={form.plan_permissions ?? (form.role === 'viewer' ? [] : ['create', 'approve'])} onChange={(plan_permissions) => setForm({ ...form, plan_permissions })} disabled={task.busy} />
       <div className="management-actions management-wide"><button className="button primary" type="submit" disabled={task.busy}><Plus size={15} />Tạo tài khoản</button></div>
     </form></details><TaskState task={task} /><ResourceState resource={result.resource} onRetry={refresh} />
-    {result.resource.data && (result.items.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng tài khoản nội bộ"><table><thead><tr><th>Người dùng</th><th>Quyền</th><th>Xí nghiệp</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>{result.items.map((item) => <tr key={item.id}><th scope="row">{item.display_name}<small>{item.username}</small></th><td>{MANAGEMENT_ROLES[item.role] || item.role}</td><td>{userTerminals(item).map((terminal) => MANAGEMENT_TERMINALS[terminal]).join(', ')}</td><td>{item.is_active ? 'Đang hoạt động' : 'Đã khóa'}{item.must_change_password && <small>Cần đổi mật khẩu</small>}</td><td><div className="management-row-actions"><button className="button" type="button" onClick={() => { setPassword(null); setEditing(item); }} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>Sửa quyền</button><button className="button" type="button" onClick={() => resetPassword(item)} disabled={task.busy || !item.is_active || !item.terminals.every((terminal) => user.terminals.includes(terminal))}><KeyRound size={14} />Cấp mật khẩu mới</button>{item.id !== user.id && <button className="button" type="button" onClick={() => toggleActive(item)} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>{item.is_active ? 'Khóa' : 'Mở khóa'}</button>}</div></td></tr>)}</tbody></table></div> : <p className="management-empty">Chưa có tài khoản.</p>)}
-    <AdminAudit apiBase={apiBase} user={user} />
+    {result.resource.data && (result.items.length ? <div className="table-scroll users-table" tabIndex={0} role="region" aria-label="Bảng tài khoản nội bộ"><table><thead><tr><th>Người dùng</th><th>Quyền</th><th>Xí nghiệp</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>{result.items.map((item) => <tr key={item.id}><th scope="row">{item.display_name}<small>{item.username}</small></th><td><span className="user-cell-label" aria-hidden="true">Quyền</span>{MANAGEMENT_ROLES[item.role] || item.role}
+              {item.role !== 'viewer' && item.is_active && !item.must_change_password && <small>{[canCreatePlan(item) && 'Lập kế hoạch', canApprovePlan(item) && 'Duyệt kế hoạch'].filter(Boolean).join(' · ') || 'Không có quyền kế hoạch'}</small>}</td><td><span className="user-cell-label" aria-hidden="true">Xí nghiệp</span>{userTerminals(item).map((terminal) => MANAGEMENT_TERMINALS[terminal]).join(', ')}</td><td><span className="user-cell-label" aria-hidden="true">Trạng thái</span>{item.is_active ? 'Đang hoạt động' : 'Đã khóa'}{item.must_change_password && <small>Cần đổi mật khẩu</small>}</td><td><div className="management-row-actions"><button className="button" type="button" onClick={() => { setPassword(null); setEditing(item); }} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>Sửa quyền</button><button className="button" type="button" onClick={() => resetPassword(item)} disabled={task.busy || !item.is_active || !item.terminals.every((terminal) => user.terminals.includes(terminal))}><KeyRound size={14} />Cấp mật khẩu mới</button>{item.id !== user.id && <button className="button" type="button" onClick={() => toggleActive(item)} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>{item.is_active ? 'Khóa' : 'Mở khóa'}</button>}</div></td></tr>)}</tbody></table></div> : <p className="management-empty">Chưa có tài khoản.</p>)}
   </section>;
 }
 
-const comparisonLabels = { total_tonnage: 'Sản lượng thông qua (tấn)', total_teu: 'Container (TEU)', vessel_calls: 'Chuyến tàu có phát sinh', record_count: 'Dòng tác nghiệp', trend_tonnage: 'Biến động sản lượng (%)', trend_teu: 'Biến động TEU (%)', trend_vessels: 'Biến động chuyến tàu (%)' };
+const comparisonLabels = {
+  total_tonnage: 'Sản lượng thông qua (tấn)', total_teu: 'Container (TEU)', vessel_calls: 'Chuyến tàu có phát sinh',
+  record_count: 'Dòng tác nghiệp', trend_tonnage: 'Biến động sản lượng (%)', trend_teu: 'Biến động TEU (%)',
+  trend_vessels: 'Biến động chuyến tàu (%)', previous_record_count: 'Kỳ so sánh · Dòng tác nghiệp',
+  previous_total_tonnage: 'Kỳ so sánh · Sản lượng thông qua (tấn)', previous_total_teu: 'Kỳ so sánh · Container (TEU)',
+  previous_vessel_calls: 'Kỳ so sánh · Chuyến tàu có phát sinh',
+};
+
+function ClosedComparison({ data }) {
+  if (!Array.isArray(data?.changes)) return <p className="management-error" role="alert">Kết quả so sánh chưa đúng cấu trúc. Vui lòng thử lại.</p>;
+  const previous = data.previous_period;
+  const limited = !previous?.verified;
+  return <>
+    <p>{data.changed ? 'Số liệu đã thay đổi so với bản chốt.' : limited ? 'Chưa thấy chênh lệch trong phần dữ liệu có thể đối chiếu.' : 'Số liệu không thay đổi so với bản chốt.'}</p>
+    {previous?.window_changed && <p className="management-caption">
+      Hai bản dùng kỳ đối chiếu khác nhau. Chỉ so số liệu của kỳ báo cáo, bỏ qua tỷ lệ biến động.
+    </p>}
+    {limited && !previous?.window_changed && <p className="management-caption">Bản chốt chưa lưu đủ thông tin để xác minh toàn bộ kỳ so sánh. Chỉ các chỉ tiêu có ở cả hai bản được đối chiếu.</p>}
+    {previous?.changed && <p>{previous.coverage_changed ? 'Mức độ đầy đủ của dữ liệu kỳ so sánh đã thay đổi.' : 'Dữ liệu tổng hợp của kỳ so sánh đã thay đổi.'}</p>}
+    {data.changes.length > 0 ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng chênh lệch với báo cáo đã chốt">
+      <table><thead><tr><th>Chỉ tiêu</th><th>Đã chốt</th><th>Đang xem</th><th>Chênh lệch</th></tr></thead>
+        <tbody>{data.changes.map((row) => <tr key={row.metric}><th>{comparisonLabels[row.metric] || row.metric}</th>
+          <td>{formatNumber(row.closed, 12)}</td><td>{formatNumber(row.current, 12)}</td><td>{formatNumber(row.delta, 12)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div> : (data.current_period_source_changed ?? data.source_changed) && <p>Dữ liệu tác nghiệp của kỳ báo cáo đã thay đổi.</p>}
+    <small>Đối chiếu lúc {formatTimestamp(data.compared_at)}</small>
+  </>;
+}
 
 function ClosedPlanSnapshot({ item, apiBase, onClose }) {
   const resource = useResource(`/closed-reports/${encodeURIComponent(item.id)}`, apiBase);
@@ -559,7 +612,8 @@ function ClosedPlanSnapshot({ item, apiBase, onClose }) {
   const plans = Array.isArray(planning?.plans) ? planning.plans : [];
   return <section className="management-editor" aria-label="Kế hoạch tại thời điểm chốt"><div className="management-heading"><h4>Kế hoạch tại thời điểm chốt · Phiên bản báo cáo {item.version}</h4><button className="button" type="button" onClick={onClose}>Đóng kế hoạch đã chốt</button></div><ResourceState resource={resource} />{resource.data && (!planning?.captured ? <p className="management-empty">Bản chốt này chưa lưu kế hoạch tại thời điểm chốt.</p> : <><p className="management-caption">Kế hoạch và tỷ lệ hoàn thành được giữ theo lần chốt này.</p>{!planning.eligible && <p className="management-empty">{planning.reason || 'Kỳ này không đủ điều kiện đối chiếu kế hoạch tháng.'}</p>}{Array.isArray(planning.rows) && planning.rows.length > 0 && <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng kế hoạch tại thời điểm chốt"><table><thead><tr><th>Xí nghiệp / chỉ tiêu</th><th>Phiên bản kế hoạch</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Văn bản / duyệt</th></tr></thead><tbody>{planning.rows.map((row) => {
       const plan = plans.find((value) => value.id === row.plan_id) || {};
-      return <tr key={`${row.terminal}/${row.metric}`}><th>{MANAGEMENT_TERMINALS[row.terminal] || row.terminal}<small>{METRIC_LABELS[row.metric] || row.metric}</small></th><td>{row.plan_version || '—'}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : `${formatNumber(row.completion_percent, 1)}%`}</td><td>{row.reference || plan.reference || 'Chưa có kế hoạch duyệt'}{(row.approved_at || plan.approved_at) && <small>{formatTimestamp(row.approved_at || plan.approved_at)} · ID {row.approved_by || plan.approved_by}</small>}</td></tr>;
+      return <tr key={`${row.terminal}/${row.metric}`}><th>{MANAGEMENT_TERMINALS[row.terminal] || row.terminal}<small>{METRIC_LABELS[row.metric] || row.metric}</small></th><td>{row.plan_version || '—'}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : <span className="plan-completion">{formatNumber(row.completion_percent, 1)}%
+          <progress aria-hidden="true" max="100" value={Math.max(0, Math.min(100, row.completion_percent))} /></span>}</td><td>{row.reference || plan.reference || 'Chưa có kế hoạch duyệt'}{(row.approved_at || plan.approved_at) && <small>{formatTimestamp(row.approved_at || plan.approved_at)} · ID {row.approved_by || plan.approved_by}</small>}</td></tr>;
     })}</tbody></table></div>}</>)}</section>;
 }
 
@@ -596,7 +650,7 @@ function ClosedReportsPanel({ user, filters, report, apiBase, onReportChange }) 
     <TaskState task={task} /><ResourceState resource={result.resource} onRetry={refresh} />
     {planningItem && <ClosedPlanSnapshot key={planningItem.id} item={planningItem} apiBase={apiBase} onClose={() => setPlanningItem(null)} />}
     {visibleComparison && <section className="management-comparison" aria-label="Kết quả so sánh báo cáo"><div className="management-heading"><h4>So sánh với {visibleComparison.item.title || `báo cáo phiên bản ${visibleComparison.item.version}`}</h4><button className="button" type="button" onClick={() => setComparison(null)}>Đóng so sánh</button></div>
-      {Array.isArray(visibleComparison.data.changes) ? <><p>{visibleComparison.data.changed ? 'Số liệu nguồn đã thay đổi so với bản chốt.' : 'Số liệu không thay đổi so với bản chốt.'}</p>{visibleComparison.data.changes.length > 0 ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng chênh lệch với báo cáo đã chốt"><table><thead><tr><th>Chỉ tiêu</th><th>Đã chốt</th><th>Đang xem</th><th>Chênh lệch</th></tr></thead><tbody>{visibleComparison.data.changes.map((row) => <tr key={row.metric}><th>{comparisonLabels[row.metric] || row.metric}</th><td>{formatNumber(row.closed)}</td><td>{formatNumber(row.current)}</td><td>{formatNumber(row.delta)}</td></tr>)}</tbody></table></div> : visibleComparison.data.source_changed && <p>Tổng các chỉ tiêu không đổi; có thay đổi ở dữ liệu chi tiết.</p>}<small>Đối chiếu lúc {formatTimestamp(visibleComparison.data.compared_at)}</small></> : <p className="management-error" role="alert">Kết quả so sánh chưa đúng cấu trúc. Vui lòng thử lại.</p>}
+      <ClosedComparison data={visibleComparison.data} />
     </section>}
     {result.resource.data && (result.items.length ? <><div className="table-scroll" tabIndex={0} role="region" aria-label="Danh sách báo cáo đã chốt"><table><thead><tr><th>Báo cáo / kỳ</th><th>Phạm vi</th><th>Phiên bản</th><th>Ngày chốt</th><th>Số dòng nguồn</th><th>Thao tác</th></tr></thead><tbody>{result.items.map((item) => {
       const sameScope = reportId && sameClosedReportScope(item, report);
@@ -607,48 +661,105 @@ function ClosedReportsPanel({ user, filters, report, apiBase, onReportChange }) 
 
 const operationLabels = { get_report: 'Tải báo cáo', get_report_snapshot: 'Đọc bản báo cáo', source_read: 'Đọc nguồn SQL', drilldown: 'Chi tiết tác nghiệp', get_operations: 'Chi tiết tác nghiệp', plan_progress: 'Đối chiếu kế hoạch', get_voyage: 'Chi tiết chuyến tàu', get_voyage_from_report: 'Chuyến tàu trong báo cáo', get_voyage_progress: 'Kế hoạch chuyến tàu', export_snapshot: 'Xuất báo cáo', export_drilldown: 'Xuất chi tiết tác nghiệp' };
 
-function OperationsPanel({ apiBase }) {
+function OperationsPanel({ apiBase, backupOnly = false }) {
   const [revision, setRevision] = useState(0);
   const resource = useResource('/admin/metrics', apiBase, revision);
   const data = resource.data;
+  if (backupOnly) return <section className="management-card">
+    <div className="management-heading"><h3>Tình trạng sao lưu</h3><button className="button" type="button" disabled={resource.loading} onClick={() => setRevision((number) => number + 1)}><RefreshCw size={15} aria-hidden="true" />Cập nhật</button></div>
+    <ResourceState resource={resource} />
+    {data && (data.backup ? <BackupStatus value={data.backup} /> : <p className="management-empty">Chưa ghi nhận thông tin sao lưu.</p>)}
+  </section>;
   const valid = data && data.cache && data.operations && typeof data.operations === 'object';
   return <section className="management-card"><div className="management-heading"><h3>Vận hành hệ thống</h3><button className="button" type="button" disabled={resource.loading} onClick={() => setRevision((number) => number + 1)}><RefreshCw size={15} />Cập nhật</button></div><ResourceState resource={resource} />
     {valid ? <><div className="management-metrics">{[['Báo cáo trong RAM', data.cache.snapshots], ['Dòng nguồn trong RAM', data.cache.stored_rows], ['Yêu cầu đang xử lý', data.cache.inflight], ['Lượt dùng bộ nhớ đệm', data.cache.hits]].map(([label, value]) => <article key={label}><span>{label}</span><strong>{formatNumber(value, 0)}</strong></article>)}</div>
       {data.storage && <><h4>Bản báo cáo lưu trên ổ đĩa</h4><div className="management-metrics">{[['Báo cáo lưu', data.storage.snapshots], ['Dòng nguồn lưu', data.storage.stored_rows], ['Dung lượng nén (MiB)', (data.storage.compressed_bytes || 0) / 1048576]].map(([label, value]) => <article key={label}><span>{label}</span><strong>{formatNumber(value, label.includes('MiB') ? 2 : 0)}</strong></article>)}</div><p className="management-caption">Giới hạn: {formatNumber(data.storage.max_snapshots, 0)} báo cáo · {formatNumber(data.storage.max_rows, 0)} dòng · {formatNumber(data.storage.max_bytes / 1048576, 0)} MiB. Bản lưu ổ đĩa giúp tra cứu khi bản trong RAM đã được thay thế.</p></>}
-      <BackupStatus value={data.backup} />
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng tình trạng truy vấn"><table><thead><tr><th>Tác vụ</th><th>Yêu cầu</th><th>Thành công</th><th>Lỗi</th><th>Trung bình (ms)</th><th>Chậm nhất (ms)</th></tr></thead><tbody>{Object.entries(data.operations).map(([name, values]) => <tr key={name}><th>{operationLabels[name] || name}</th><td>{formatNumber(values.request_count, 0)}</td><td>{formatNumber(values.success_count, 0)}</td><td>{formatNumber(values.failure_count, 0)}</td><td>{formatNumber(values.latency_ms_mean, 1)}</td><td>{formatNumber(values.latency_ms_max, 1)}</td></tr>)}</tbody></table></div>
       <dl className="management-config"><div><dt>Thời gian dùng lại báo cáo</dt><dd>{formatNumber(data.cache.ttl_seconds, 0)} giây</dd></div><div><dt>Thời gian lưu báo cáo để tra cứu</dt><dd>{formatNumber(data.cache.snapshot_ttl_seconds, 0)} giây</dd></div><div><dt>Số báo cáo tối đa trong RAM</dt><dd>{formatNumber(data.cache.max_snapshots, 0)}</dd></div><div><dt>Số dòng nguồn tối đa trong RAM</dt><dd>{formatNumber(data.cache.max_snapshot_rows, 0)}</dd></div></dl>
     </> : data && <p className="management-error" role="alert">Số liệu vận hành chưa đúng cấu trúc. Vui lòng cập nhật lại.</p>}
   </section>;
 }
 
-export default function Management({ mode = 'management', activeTab, onTabChange, user, filters, report, apiBase, onReportChange, onSelectPlan, preferredPeriodType }) {
-  const area = mode === 'admin' ? 'admin' : 'management';
-  const title = area === 'admin' ? 'Quản trị' : 'Kế hoạch';
-  const tabs = area === 'admin'
-    ? [['users', 'Tài khoản'], ['operations', 'Vận hành']]
-    : [['plans', 'Kế hoạch'], ['reconciliation', 'Đối soát'], ['closed', 'Báo cáo đã chốt']];
+const ADMIN_TABS = [
+  ['users', 'Tài khoản và phân quyền', Users],
+  ['audit', 'Nhật ký', History],
+  ['operations', 'Vận hành', Activity],
+  ['backup', 'Sao lưu', DatabaseBackup],
+];
+const PLAN_TABS = [
+  ['plans', 'Quản lý kế hoạch', ClipboardList],
+  ['approval', 'Phê duyệt', ClipboardCheck],
+  ['progress', 'Tiến độ', ChartNoAxesCombined],
+  ['reconciliation', 'Đối soát', ListChecks],
+  ['closed', 'Báo cáo đã chốt', Archive],
+];
+
+export default function Management({ mode = 'management', activeTab, onTabChange, user, filters, report,
+  apiBase, onReportChange, onSelectPlan, preferredPeriodType, reportControls, onPlanBusyChange }) {
+  const admin = mode === 'admin';
+  const area = admin ? 'admin' : 'management';
+  const title = admin ? 'Quản trị' : 'Kế hoạch';
+  const tabs = admin ? ADMIN_TABS : PLAN_TABS.filter(([id]) => id !== 'approval' || canApprovePlan(user));
   const [selectedTab, setSelectedTab] = useState(tabs[0][0]);
-  const requestedTab = area === 'management' && activeTab !== undefined ? activeTab : selectedTab;
+  const requestedTab = !admin && activeTab !== undefined ? activeTab : selectedTab;
   const tab = tabs.some(([id]) => id === requestedTab) ? requestedTab : tabs[0][0];
   const buttons = useRef([]);
-  function selectTab(id) {
-    if (area === 'management' && onTabChange) onTabChange(id);
+  const [pending, setPending] = useState(0);
+  const busy = pending > 0;
+  useEffect(() => {
+    if (!busy) return;
+    onPlanBusyChange?.(true);
+    return () => onPlanBusyChange?.(false);
+  }, [busy, onPlanBusyChange]);
+  function selectTab(id, moveFocus = false) {
+    if (busy) return;
+    if (!admin && onTabChange) onTabChange(id);
     else setSelectedTab(id);
+    if (moveFocus) buttons.current[tabs.findIndex(([key]) => key === id)]?.focus();
   }
   function navigateTabs(event, index) {
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
-    selectTab(tabs[next][0]);
-    buttons.current[next]?.focus();
+    selectTab(tabs[next][0], true);
   }
   const props = { user, filters, report, apiBase, onReportChange, onSelectPlan, preferredPeriodType };
-  if (area === 'admin' && user?.role !== 'admin') return null;
+  if (admin && user?.role !== 'admin') return null;
   return <section className="management" id={`${area}-content`} aria-label={title}>
-    <div className="management-tabs" role="tablist" aria-label={title}>{tabs.map(([id, label], index) => <button key={id} ref={(element) => { buttons.current[index] = element; }} id={`${area}-tab-${id}`} type="button" role="tab" aria-selected={tab === id} aria-controls={`${area}-panel-${id}`} tabIndex={tab === id ? 0 : -1} onClick={() => selectTab(id)} onKeyDown={(event) => navigateTabs(event, index)}>{label}</button>)}</div>
-    <div role="tabpanel" id={`${area}-panel-${tab}`} aria-labelledby={`${area}-tab-${tab}`} tabIndex={0}>
-      {tab === 'plans' && <PlansPanel {...props} />}{tab === 'reconciliation' && <ReconciliationPanel {...props} />}{tab === 'closed' && <ClosedReportsPanel {...props} />}{tab === 'users' && user?.role === 'admin' && <UsersPanel {...props} />}{tab === 'operations' && user?.role === 'admin' && <OperationsPanel {...props} />}
+    <div className="management-tabs" role="tablist" aria-label={title} data-count={tabs.length}>
+      {tabs.map(([id, label, Icon], index) =>
+        <button key={id} ref={(element) => { buttons.current[index] = element; }}
+          id={`${area}-tab-${id}`} type="button" role="tab" aria-selected={tab === id}
+          aria-controls={`${area}-panel-${id}`} tabIndex={tab === id ? 0 : -1} disabled={busy && tab !== id}
+          onClick={() => selectTab(id)} onKeyDown={(event) => navigateTabs(event, index)}>
+          <Icon size={16} aria-hidden="true" />{label}
+        </button>)}
     </div>
+    <PendingTasks.Provider value={setPending}>
+      {tabs.map(([id]) => {
+        const active = tab === id;
+        // Keep the list's filters and unsaved create/import forms when consulting another tab.
+        // Stop querying the inactive list. Reopen it with a fresh read after an approval.
+        return <div key={id} role="tabpanel" id={`${area}-panel-${id}`} aria-labelledby={`${area}-tab-${id}`}
+          tabIndex={0} hidden={!active}>
+          {id === 'plans' && <PlansPanel {...props} active={active} />}
+          {active && <>
+            {id === 'approval' && <PlansPanel {...props} active approvalOnly />}
+            {['progress', 'reconciliation', 'closed'].includes(id) && reportControls}
+            {id === 'progress' && <div className="management-stack">
+              {report && <ThroughputProgress report={report} user={user} apiBase={apiBase}
+                preferredPeriodType={preferredPeriodType} onSelectPeriod={onSelectPlan} onOpenPlans={() => selectTab('plans', true)} />}
+              <PlanProgress {...props} />
+            </div>}
+            {id === 'reconciliation' && <ReconciliationPanel {...props} />}
+            {id === 'closed' && <ClosedReportsPanel {...props} />}
+            {id === 'users' && <UsersPanel {...props} />}
+            {id === 'audit' && <AdminAudit apiBase={apiBase} user={user} initiallyOpen />}
+            {id === 'operations' && <OperationsPanel apiBase={apiBase} />}
+            {id === 'backup' && <OperationsPanel apiBase={apiBase} backupOnly />}
+          </>}
+        </div>;
+      })}
+    </PendingTasks.Provider>
   </section>;
 }

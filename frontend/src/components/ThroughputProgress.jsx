@@ -7,7 +7,7 @@ import { allowedTerminals } from '../filter-preferences.js';
 import { PROGRESS_BANDS, completionView, planProvenance, progressPeriodLabel, progressPeriodOptions, selectProgressItem, validateThroughputProgress } from '../throughput-progress.js';
 import './ThroughputProgress.css';
 
-export default function ThroughputProgress({ report, user, apiBase, preferredPeriodType, preferredPeriodKey, onSelectPeriod, revision = 0 }) {
+export default function ThroughputProgress({ report, user, apiBase, preferredPeriodType, preferredPeriodKey, onSelectPeriod, revision = 0, condensed = false, onOpenPlans, onOpenProgress }) {
   const reportId = report?.meta?.report_id;
   const [resource, setResource] = useState({ key: '', data: null, error: '' });
   const [retry, setRetry] = useState(0);
@@ -43,11 +43,31 @@ export default function ThroughputProgress({ report, user, apiBase, preferredPer
     : (progress.provisional ? 'Còn lại (tạm tính)' : 'Còn lại');
   const manageLink = canCreatePlan(user) && report?.meta?.filters.production_scope === 'nghe_tinh';
   const percentage = progress.percent === null ? '—' : `${formatNumber(Math.floor((progress.percent + 1e-9) * 10) / 10, 1)}%`;
+  if (condensed) return <section className="exec-progress" aria-label="Tiến độ kế hoạch sản lượng">
+    <div><Target size={17} aria-hidden="true" /><strong>Tiến độ kế hoạch</strong>
+      {item && <span>{progressPeriodLabel(item)}{provenance.isTest ? ' · Kế hoạch thử' : ''}</span>}
+    </div>
+    {error ? <button type="button" onClick={()=>setRetry(r=>r+1)}>Thử tải lại tiến độ</button>
+      : !reportId || !data || !item || progress.percent == null ? <span>{
+        !reportId ? 'Chưa có báo cáo để đối chiếu' : !data ? 'Đang tải…' :
+        item?.reason || data.reason || 'Chưa có kế hoạch khớp kỳ và phạm vi'
+      }</span> : <>
+        <div className="exec-track" role="progressbar" aria-label="Hoàn thành kế hoạch" aria-valuemin={0}
+          aria-valuemax={100} aria-valuenow={Math.min(100,Math.max(0,progress.percent))} aria-valuetext={percentage}>
+          <span style={{width:progress.width+'%'}}/>
+        </div>
+        <strong>{percentage}{progress.provisional?' · Tạm tính':''}</strong>
+        <span>{formatNumber(item.actual)} / {formatNumber(item.target)} tấn</span>
+      </>}
+    <button type="button" onClick={onOpenProgress} className="exec-link">Chi tiết <ArrowUpRight size={14} aria-hidden="true"/></button>
+  </section>;
   return <section className="panel throughput-progress" aria-labelledby="throughput-progress-title">
     <div className="throughput-progress-heading"><div><h2 id="throughput-progress-title"><Target size={19} aria-hidden="true" />Tiến độ kế hoạch sản lượng</h2><p>Tấn thông qua thực tế / kế hoạch</p></div>
       <div className="throughput-progress-actions">
         {reportId && <button type="button" className="button" disabled={!data && !error} onClick={() => setRetry((value) => value + 1)}><RefreshCw size={15} aria-hidden="true" />Tải lại tiến độ</button>}
-        {manageLink && <a className="button" href="#management">Nhập kế hoạch <ArrowUpRight size={15} aria-hidden="true" /></a>}
+        {manageLink && (onOpenPlans
+          ? <button className="button" type="button" onClick={onOpenPlans}>Nhập kế hoạch <ArrowUpRight size={15} aria-hidden="true" /></button>
+          : <a className="button" href="#management">Nhập kế hoạch <ArrowUpRight size={15} aria-hidden="true" /></a>)}
       </div>
     </div>
     {!reportId ? <p className="throughput-progress-empty">Tải lại báo cáo để xem tiến độ kế hoạch.</p>

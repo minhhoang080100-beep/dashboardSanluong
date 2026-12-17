@@ -67,8 +67,8 @@ function validateAuditResponse(value, page) {
   return value;
 }
 
-export function AdminAudit({ apiBase, user }) {
-  const [open, setOpen] = useState(false);
+export function AdminAudit({ apiBase, user, initiallyOpen = false }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const [draft, setDraft] = useState(EMPTY_FILTERS);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [filterError, setFilterError] = useState('');
@@ -111,7 +111,7 @@ export function AdminAudit({ apiBase, user }) {
     if (event.target !== event.currentTarget) return;
     const next = event.currentTarget.open;
     setOpen(next);
-    if (next) setRevision((value) => value + 1);
+    if (next && !open) setRevision((value) => value + 1);
   }}>
     <summary>Nhật ký quản trị tài khoản</summary>
     {open && <div className="admin-audit-content">

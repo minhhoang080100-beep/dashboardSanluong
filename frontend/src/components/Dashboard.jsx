@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDownRight, ArrowUpRight, ArrowUpRight as OpenArrow, BarChart3, Boxes, Calendar1, CalendarDays, CalendarRange, Calendars, Check, CircleAlert, Clock3, Database, Download, Info, MapPin, Package, RefreshCw, Ship, SlidersHorizontal, Users, Warehouse } from 'lucide-react';
 import { comparisonMode, dashboardCsv, dashboardRequestTimeout, dashboardResourceView, fetchDashboard, formatDate, formatNumber, formatTimestamp, isNumber, presetDates, ratioAvailability, TERMINALS, TEU_NOTE, todayInVietnam, validateFilters, withComparison } from '../dashboard-data';
 import Voyages from './Voyages';
@@ -14,6 +14,9 @@ import { AUTO_REFRESH_MS, currentReportPeriod, rememberAutoRefresh, reportReques
 import { REPORT_PRODUCTION_SCOPES, isReportProductionScope, productionScopeLabel } from '../production-scope';
 import { reportPeriodDates, reportPeriodSelection, switchReportPeriodType } from '../report-period';
 import { reportSelectionForPlan } from '../throughput-progress';
+import { operations } from '../app-navigation.js';
+import { savedThrough } from '../preview/preview-mode';
+import ExecutiveOverview from './ExecutiveOverview.jsx';
 import './Dashboard.css';
 
 const COLORS = ['#64877b', '#8094a0', '#ac966e', '#8c91a1', '#8b9b7d', '#a08a96'];
@@ -35,7 +38,7 @@ function QuickPeriods({ filters, today, selection, hasDraft, onApply }) {
       const selected = selection.type === type && dates.start_date === filters.start_date && dates.end_date === filters.end_date;
       return <button key={preset} type="button" disabled={hasDraft} aria-pressed={selected}
         onClick={() => onApply(reportPeriodSelection(dates, today, type))}>
-        <span><Icon size={16} aria-hidden="true" /></span>{label}
+        <span><Icon size={16} aria-hidden="true" /></span>{savedThrough && type === 'day' ? 'Ngày cuối' : label}
         {selected && <Check size={15} aria-hidden="true" />}
       </button>;
     })}
@@ -143,7 +146,7 @@ function Customers({ rows, total, hasSignedInput, tonnageStatus, onInspect }) {
 }
 
 const definitionNames = { tonnage: 'Sản lượng thông qua', measured_tonnage: 'Khối lượng ghi nhận', native_units: 'Các đơn vị nguồn khác', teu: 'Container (TEU)', throughput: 'Phạm vi sản lượng', production_scope: 'Phạm vi theo cầu', vessel_calls: 'Chuyến tàu có phát sinh', voyages: 'Danh sách chuyến', cargo: 'Nhóm hàng', customers: 'Khách hàng', history: 'Chuỗi thời gian theo tháng', daily_history: 'Chuỗi thời gian theo ngày', sources: 'Thời điểm dữ liệu nguồn', comparison: 'Kỳ so sánh', consistency: 'Tính nhất quán số liệu' };
-function DataQuality({ meta }) {
+function DataQuality({ meta, voyages }) {
   const sources = Array.isArray(meta.sources) ? meta.sources : [];
   return <details className="panel quality-panel" id="data-quality">
     <summary className="quality-summary"><Database size={19} aria-hidden="true" /><span>Nguồn dữ liệu & định nghĩa</span></summary>
@@ -165,7 +168,12 @@ function DataQuality({ meta }) {
         {coverage.excluded_native_rows > 0 && ` · ${formatNumber(coverage.excluded_native_rows, 0)} bản ghi đơn vị khác`}
         {coverage.missing_quantity_rows > 0 && ` · ${formatNumber(coverage.missing_quantity_rows, 0)} bản ghi chưa tính được TEU`}
       </dd></div>;
-    })}</dl><p>{TEU_NOTE}</p></div>}
+    })}</dl>
+      {isNumber(meta.data_quality?.vessel_dwt_checked) && voyages > 0 && <p>
+        Có thông tin trọng tải tàu (DWT) cho {formatNumber(meta.data_quality.vessel_dwt_checked,0)} / {formatNumber(voyages,0)} chuyến.
+        {meta.data_quality.vessel_dwt_checked < voyages && ' Các chuyến còn lại chưa kiểm tra được giới hạn trọng tải.'}
+      </p>}
+      <p>{TEU_NOTE}</p></div>}
     {isNumber(meta.data_quality?.empty_unweighed_count) && <div className="quality-coverage"><h3>Dòng chưa ghi trọng lượng</h3><dl>{[['empty_unweighed_count', 'Số lượng bằng 0'], ['missing_weight_with_quantity_count', 'Số lượng khác 0'], ['unweighed_unknown_quantity_count', 'Số lượng cũng chưa ghi']].map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{formatNumber(meta.data_quality[key], 0)} dòng</dd></div>)}</dl><p>Khối lượng để trống được giữ riêng với khối lượng ghi bằng 0.</p></div>}
     {meta.warnings.length > 0 && <div className="quality-warnings"><h3><CircleAlert size={16} aria-hidden="true" />Lưu ý về dữ liệu</h3><ul>{meta.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
     <div className="readiness-grid">
@@ -180,16 +188,25 @@ function DataQuality({ meta }) {
   </details>;
 }
 
-function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanBusyChange, compactLayout = false, reportPanel }) {
+function customerFilter(row) {
+  return { customer_id: row.drilldown_customer_id || row.customer_id || 'unassigned', customer_terminal: row.terminal_id };
+}
+
+function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanBusyChange, compactLayout = false, reportPanel, searchRef, onBusiness }) {
   const isReportView = activeView === 'reports';
   const compact = compactLayout && isReportView;
+  const home = compact && anchor === '#overview';
+  const detail = compact && !home;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterToggle = useRef(null);
-  const receiptReview = useRef(null);
   const [managementTab, setManagementTab] = useState('plans');
-  const usesReportContext = isReportView || (activeView === 'management' && managementTab !== 'plans');
+  const usesReportContext = isReportView || (activeView === 'management' && !['plans','approval'].includes(managementTab));
   const [reportRequested, setReportRequested] = useState(isReportView);
-  const [filters, setFilters] = useState(() => restoreFilters(user));
+  const [filters, setFilters] = useState(() => {
+    const saved = restoreFilters(user);
+    if (!savedThrough || (saved.end_date <= savedThrough && saved.production_scope === 'nghe_tinh')) return saved;
+    return {...saved,...presetDates('previous',savedThrough),production_scope:'nghe_tinh'};
+  });
   const [draft, setDraft] = useState(filters);
   const [periodSelection, setPeriodSelection] = useState(() => reportPeriodSelection(filters, todayInVietnam(), 'month'));
   const [preferredPeriodType, setPreferredPeriodType] = useState(null);
@@ -215,11 +232,11 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   const error = view.status === 'error' ? view.error : '';
   const hasSignedInput = (data?.meta.data_quality?.negative_value_count || 0) > 0;
   const unresolvedTeu = data?.meta.metric_coverage?.teu?.missing_quantity_rows;
-  const reportToday = todayInVietnam(new Date(clock));
+  const reportToday = savedThrough || todayInVietnam(new Date(clock));
   const draftDates = reportPeriodDates(periodSelection, reportToday);
   const hasDraft = !draftDates || JSON.stringify({ ...draft, ...draftDates }) !== filterKey;
   const showFilters = !compact || filtersOpen || hasDraft || Boolean(formError);
-  const currentPeriod = currentReportPeriod(filters, reportToday);
+  const currentPeriod = !savedThrough && currentReportPeriod(filters, reportToday);
   const incomplete = ['partial', 'unavailable'].includes(data?.overview.tonnage_status) || ['partial', 'unavailable'].includes(data?.overview.teu_status);
   const sourceTime = Date.parse(data?.meta.source_read_at || data?.meta.generated_at || '');
   const oldSource = currentPeriod && Number.isFinite(sourceTime) && clock - sourceTime > 180000;
@@ -254,6 +271,13 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     if (usesReportContext) setReportRequested(true);
   }, [usesReportContext]);
   useEffect(() => {
+    if (compact) {
+      if (anchor === '#data-quality' && data) {
+        const source = document.getElementById('data-quality');
+        if (source) source.open = true;
+      }
+      return;
+    }
     if (!isReportView || !['#production', '#voyages', '#customers', '#data-quality'].includes(anchor)) {
       lastScrolledAnchor.current = '';
       return;
@@ -268,7 +292,20 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [anchor, isReportView, data]);
+  }, [anchor, isReportView, data, compact]);
+  // The search bar lives outside the active tab. Keep only the current authorized report searchable.
+  useImperativeHandle(searchRef, () => {
+    if (!compact || !data?.meta.report_id) return null;
+    return {
+      reportId: data.meta.report_id,
+      items: [
+        ...data.cargo.map(({ name }) => ({ label: name, group: 'Mặt hàng', selection: { cargo: name } })),
+        ...data.customers.map(row => ({ label: row.name, group: row.terminal_name || 'Khách hàng', selection: customerFilter(row) })),
+      ],
+      open: setInspection,
+    };
+  }, [compact, data]);
+
   function inspect(selection, label, event) {
     setInspection({ selection, label, trigger: event.currentTarget });
   }
@@ -348,7 +385,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     filterToggle.current?.focus({ preventScroll: true });
     if (compact) {
       filterToggle.current?.closest('main')?.scrollTo({ top: 0, behavior: 'instant' });
-      if (anchor !== '#overview') window.location.hash = '#overview';
+
     }
   }
 
@@ -388,7 +425,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       setInspection(null);
       setFormError('');
       setExportMessage('');
-      window.location.hash = '#overview';
+      if (activeView !== 'management' || managementTab !== 'progress') window.location.hash = '#overview';
     } catch (error) {
       setFormError(error.message);
     }
@@ -418,12 +455,18 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   }
 
   const refreshReport = () => { requestReport(true); setExportMessage(''); };
-  const progress = isReportView && data && <ThroughputProgress report={data} user={user} apiBase={API_BASE} preferredPeriodType={preferredPeriodType} preferredPeriodKey={preferredPeriodKey} onSelectPeriod={selectPlan} />;
-  const review = isReportView && data && <ReceiptReview key={`receipts-${filterKey}`} ref={receiptReview} review={data.meta.review} />;
+  const progress = isReportView && data && <ThroughputProgress report={data} user={user} apiBase={API_BASE} preferredPeriodType={preferredPeriodType} preferredPeriodKey={preferredPeriodKey} onSelectPeriod={selectPlan} condensed={home}
+    onOpenProgress={() => { setManagementTab('progress'); window.location.hash = '#management'; }} />;
+  const review = isReportView && data && <ReceiptReview key={`receipts-${filterKey}`} review={data.meta.review} />;
   const panel = compact && reportPanel;
-  const comparisonNote = isReportView && data && <div className="comparison-note"><Info size={14} aria-hidden="true" /><span>So sánh với {formatDate(data.meta.previous_period?.start_date)} – {formatDate(data.meta.previous_period?.end_date)}. {data.meta.previous_period?.label}</span></div>;
+  const previous = data?.meta.previous_period;
+  const compareDates = previous?.start_date && previous?.end_date
+    ? formatDate(previous.start_date) + ' – ' + formatDate(previous.end_date) : '';
+  const comparisonNote = isReportView && compareDates && <div className="comparison-note">
+    <Info size={14} aria-hidden="true" /><span>{previous.available === false ? 'Thiếu dữ liệu kỳ' : 'So sánh với'} {compareDates}. {previous.label}</span>
+  </div>;
   const scopeControl = usesReportContext && <div className="production-scope-selector">
-      <div className="production-scope-tabs" role="tablist" aria-label="Phạm vi sản lượng" title={compact ? 'Phạm vi tính theo cầu cập đầu tiên của chuyến.' : undefined}>{Object.entries(REPORT_PRODUCTION_SCOPES).map(([scope, label], index) => <button key={scope} ref={(element) => { scopeButtons.current[index] = element; }} id={`production-scope-${scope}`} type="button" role="tab" aria-selected={filters.production_scope === scope} aria-controls="production-scope-report" tabIndex={filters.production_scope === scope ? 0 : -1} onClick={() => selectScope(scope)} onKeyDown={(event) => navigateScopes(event, index)}>{label}</button>)}</div>
+      <div className="production-scope-tabs" role="tablist" aria-label="Phạm vi sản lượng" title={compact ? 'Phạm vi tính theo cầu cập đầu tiên của chuyến.' : undefined}>{Object.entries(REPORT_PRODUCTION_SCOPES).map(([scope, label], index) => <button key={scope} ref={(element) => { scopeButtons.current[index] = element; }} id={`production-scope-${scope}`} disabled={Boolean(savedThrough && scope !== 'nghe_tinh')} type="button" role="tab" aria-selected={filters.production_scope === scope} aria-controls="production-scope-report" tabIndex={filters.production_scope === scope ? 0 : -1} onClick={() => selectScope(scope)} onKeyDown={(event) => navigateScopes(event, index)}>{label}</button>)}</div>
       <p>{compact ? 'Phạm vi tính theo cầu cập đầu tiên của chuyến.' : 'Theo cầu ban đầu của toàn chuyến; chuyển cầu không đổi phạm vi.'}</p>
     </div>;
   const reportStatus = <div className="report-toolbar">
@@ -436,45 +479,26 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
           {data && (view.status === 'stale' || oldSource) && <span className="data-status-tag">{view.status === 'stale' ? 'Chưa cập nhật được' : 'Dữ liệu hơn 3 phút trước'}</span>}
         </span>
       </div>
-      {isReportView && <div className="report-refresh-control"><label title={currentPeriod ? 'Tạm dừng khi đang nhập, mở chi tiết hoặc chuyển khỏi báo cáo.' : 'Chỉ cập nhật tự động với kỳ kết thúc hôm nay.'}><input type="checkbox" aria-describedby="refresh-help" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Tự cập nhật mỗi 2 phút</label><span id="refresh-help" className="sr-only">{currentPeriod ? 'Tạm dừng khi đang nhập, mở chi tiết hoặc chuyển khỏi báo cáo.' : 'Chỉ cập nhật tự động với kỳ kết thúc hôm nay.'}</span></div>}
+      {isReportView && !savedThrough && <div className="report-refresh-control"><label title={currentPeriod ? 'Tạm dừng khi đang nhập, mở chi tiết hoặc chuyển khỏi báo cáo.' : 'Chỉ cập nhật tự động với kỳ kết thúc hôm nay.'}><input type="checkbox" aria-describedby="refresh-help" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Tự cập nhật mỗi 2 phút</label><span id="refresh-help" className="sr-only">{currentPeriod ? 'Tạm dừng khi đang nhập, mở chi tiết hoặc chuyển khỏi báo cáo.' : 'Chỉ cập nhật tự động với kỳ kết thúc hôm nay.'}</span></div>}
     </div>;
-  return <div className={compact ? 'dashboard compact-report' : 'dashboard'}>
-    <section className="dashboard-intro" id={isReportView ? 'overview' : undefined} aria-labelledby="dashboard-title">
-      <div className="dashboard-title-group"><h1 id="dashboard-title">{isReportView ? 'Báo cáo sản lượng' : activeView === 'admin' ? 'Quản trị' : 'Kế hoạch'}</h1>
-      {compact && <p className="applied-period">
-        <span>{formatDate(filters.start_date)} – {formatDate(filters.end_date)}</span>
-        <span>{TERMINALS[filters.terminal]}</span>
-        {filters.production_scope !== 'nghe_tinh' && <strong>{productionScopeLabel(filters.production_scope)}</strong>}
-      </p>}
-      {compact && data && (incomplete || oldSource || data.meta.incomplete_period || view.status === 'stale') &&
-        <a className="compact-quality" href="#data-quality" onClick={showDataQuality}>
-          <Info size={14} aria-hidden="true" />
-          {view.status === 'stale' ? 'Chưa cập nhật được' : incomplete ? 'Số liệu chưa đầy đủ' : data.meta.incomplete_period ? 'Kỳ chưa chốt' : 'Dữ liệu hơn 3 phút trước'}
-        </a>}
-      {isReportView && !compact && <nav className="report-shortcuts" aria-label="Tra cứu báo cáo"><a href="#production"><BarChart3 size={14} aria-hidden="true" />Phân tích sản lượng</a><a href="#voyages"><Ship size={14} aria-hidden="true" />Chuyến tàu</a><a href="#customers"><Users size={14} aria-hidden="true" />Khách hàng</a></nav>}</div>
-      {compact && <div className="report-actions">
-        <button className="button filter-toggle" ref={filterToggle} type="button" aria-expanded={showFilters} aria-controls="report-options"
-          onClick={() => showFilters ? cancelFilters() : setFiltersOpen(true)}>
-          <SlidersHorizontal size={16} aria-hidden="true" /><span>{showFilters ? hasDraft ? 'Hủy thay đổi' : 'Thu bộ lọc' : 'Bộ lọc'}</span>
-        </button>
-      </div>}
-      {isReportView && <button className={`button ${compact ? 'primary' : 'secondary'} export-button`} type="button" aria-label="Xuất báo cáo CSV" title="Xuất báo cáo CSV" onClick={exportCsv} disabled={!data || hasDraft}><Download size={16} aria-hidden="true" /><span>{compact ? 'Xuất CSV' : 'Xuất báo cáo CSV'}</span></button>}
-    </section>
-    {panel ? createPortal(<>
-      <QuickPeriods filters={filters} today={reportToday} selection={periodSelection} hasDraft={hasDraft} onApply={applyPeriod} />
-      <div className="panel-heading scope-heading">Phạm vi sản lượng</div>
-      {scopeControl}
-      {comparisonNote}
-      <div className="panel-update">
-        {data && <a className="source-link" href="#data-quality" aria-current={anchor === '#data-quality' ? 'location' : undefined} onClick={showDataQuality}>
-          <Database size={16} aria-hidden="true" />Nguồn dữ liệu<OpenArrow size={15} aria-hidden="true" />
-        </a>}
-        {reportStatus}
-        <button className="button" type="button" disabled={loading} onClick={refreshReport} aria-label="Tải lại báo cáo đang chọn"><RefreshCw size={15} aria-hidden="true" />Tải lại báo cáo</button>
-      </div>
-    </>, panel) : scopeControl}
-    <div id="production-scope-report" role={usesReportContext ? 'tabpanel' : undefined} aria-labelledby={usesReportContext ? `production-scope-${filters.production_scope}` : undefined}>
-    {usesReportContext && <>
+  const metrics = isReportView && data && <>
+    <Kpi title="Sản lượng thông qua" value={data.overview.total_tonnage} unit="tấn" trend={data.overview.trend_tonnage} comparison={comparisonMode(data.meta.filters)} status={data.overview.tonnage_status} icon={Activity} accent
+          partialLabel={home ? 'Số tấn tạm tính' : 'Tạm tính trên số tấn đã ghi nhận'} onInspect={data.meta.report_id ? (event) => inspect({}, 'Sản lượng thông qua', event) : null} />
+        <Kpi title={compact ? 'Container' : 'Container qua tác nghiệp'} value={data.overview.total_teu} unit="TEU" trend={data.overview.trend_teu} comparison={comparisonMode(data.meta.filters)} status={data.overview.teu_status} icon={Boxes}
+          partialLabel={unresolvedTeu > 0 ? `${formatNumber(unresolvedTeu)} bản ghi chưa tính được TEU` : 'Chỉ tính container đủ thông tin'}
+          onInspect={data.meta.report_id ? (event) => inspect({ cargo: 'Hàng container' }, 'Container qua tác nghiệp', event) : null} />
+        <Kpi title={compact ? 'Chuyến tàu' : 'Chuyến tàu có phát sinh'} value={data.overview.vessel_calls} unit="chuyến" trend={data.overview.trend_vessels} comparison={comparisonMode(data.meta.filters)} icon={Ship} digits={0} listLink="#voyages" />
+  </>;
+  const receipts = compact && data && <div className="kpi-card receipt-kpi">
+          <div className="kpi-top"><span>Phiếu tác nghiệp</span><span className="kpi-icon"><Database size={19} aria-hidden="true" /></span></div>
+          <p className="kpi-value">{formatNumber(data.overview.record_count, 0)}<span>phiếu</span></p>
+          <div className="kpi-bottom">{data.meta.review?.total > 0
+            ? <a className="kpi-link" href="#data-quality">{formatNumber(data.meta.review.total, 0)} cần đối chiếu <OpenArrow size={13} aria-hidden="true" /></a>
+            : <a href="#data-quality" className="kpi-link">Nguồn dữ liệu <OpenArrow size={13} aria-hidden="true" /></a>}</div>
+        </div>;
+  const history = isReportView && data && <Suspense fallback={<div className="panel empty-panel" role="status">Đang tải biểu đồ…</div>}><History key={filterKey} allowCurve={compact} monthlyRows={data.history} dailyRows={data.daily_history} hasRecords={data.overview.record_count > 0} onInspect={data.meta.report_id ? (day, event) => inspect({ day }, `Sản lượng ngày ${formatDate(day)}`, event) : null} /></Suspense>;
+  const terminals = isReportView && data && <Terminals rows={data.terminals} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} onInspect={data.meta.report_id ? (row, event) => inspect({ terminal: row.terminal_id }, row.name, event) : null} />;
+  const reportControls = usesReportContext && <>
     <ReportFilters user={user} selection={periodSelection} draft={draft} today={reportToday} loading={loading} hasDraft={hasDraft} error={formError}
       hidden={!showFilters} onCancel={compact ? cancelFilters : undefined}
       onChange={changePeriod} onTypeChange={changePeriodType} onPreset={choosePreset} onSubmit={applyFilters}
@@ -489,39 +513,80 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       {loading && !data && <div className="loading-region" role="status"><div className="loading-label"><span className="spinner" /><div><strong>Đang tổng hợp báo cáo</strong><p>{reportTimeout > 45000 ? 'Kỳ báo cáo dài có thể cần khoảng một phút. Trang sẽ chờ tối đa 90 giây.' : 'Đang lấy dữ liệu cho kỳ và xí nghiệp đã chọn…'}</p></div></div><div className="skeleton-grid" aria-hidden="true"><div /><div /><div /></div><div className="skeleton-chart" aria-hidden="true" /></div>}
       {error && <div className="error-state" role="alert"><CircleAlert size={32} aria-hidden="true" /><h2>Chưa tải được báo cáo</h2><p>{error}</p><button className="button primary" type="button" onClick={() => requestReport(false)}><RefreshCw size={16} aria-hidden="true" />Thử lại</button></div>}
     </div>
-    </>}
+  </>;
+  return <div className={compact ? 'dashboard compact-report' : 'dashboard'}>
+    <section className="dashboard-intro" id={isReportView ? 'overview' : undefined} aria-labelledby="dashboard-title">
+      <div className="dashboard-title-group"><h1 id="dashboard-title">{home ? 'Tổng quan điều hành' : detail ? 'Khai thác' : isReportView ? 'Báo cáo sản lượng' : activeView === 'admin' ? 'Quản trị' : 'Kế hoạch'}</h1>
+      {compact && <p className="applied-period">
+        <span>{formatDate(filters.start_date)} – {formatDate(filters.end_date)}</span>
+        <span>{TERMINALS[filters.terminal]}</span>
+        <strong>SmartTOS · {filters.production_scope === 'nghe_tinh' ? 'Không gồm Cầu 5' : 'Chỉ Cầu 5'}</strong>
+      </p>}
+      {compact && compareDates && <p className="comparison-window">
+        {previous.available === false ? 'Thiếu dữ liệu kỳ' : 'So với'} {compareDates}
+        {previous.available !== false && previous.over_dwt_count > 0 && <span>
+          {' · '}{formatNumber(previous.over_dwt_count, 0)} phiếu kỳ trước vượt DWT, chưa so sánh tấn.
+        </span>}
+      </p>}
+      {compact && data && (incomplete || oldSource || data.meta.incomplete_period || view.status === 'stale') &&
+        <a className="compact-quality" href="#data-quality" onClick={showDataQuality}>
+          <Info size={14} aria-hidden="true" />
+          {view.status === 'stale' ? 'Chưa cập nhật được' : incomplete ? 'Số liệu chưa đầy đủ' : data.meta.incomplete_period ? 'Kỳ chưa chốt' : 'Dữ liệu hơn 3 phút trước'}
+        </a>}
+      {isReportView && !compact && <nav className="report-shortcuts" aria-label="Tra cứu báo cáo"><a href="#production"><BarChart3 size={14} aria-hidden="true" />Phân tích sản lượng</a><a href="#voyages"><Ship size={14} aria-hidden="true" />Chuyến tàu</a><a href="#customers"><Users size={14} aria-hidden="true" />Khách hàng</a></nav>}</div>
+      {compact && <div className="report-actions">
+        <button className="button filter-toggle" ref={filterToggle} type="button" aria-expanded={showFilters} aria-controls="report-options"
+          onClick={() => showFilters ? cancelFilters() : setFiltersOpen(true)}>
+          <SlidersHorizontal size={16} aria-hidden="true" /><span>{showFilters ? hasDraft ? 'Hủy thay đổi' : 'Thu bộ lọc' : 'Bộ lọc'}</span>
+        </button>
+      </div>}
+      {isReportView && <button className={`button ${compact ? 'primary' : 'secondary'} export-button`} type="button" aria-label="Xuất báo cáo CSV" title="Xuất báo cáo CSV" onClick={exportCsv} disabled={!data || hasDraft}><Download size={16} aria-hidden="true" /><span>{home ? 'CSV khai thác' : compact ? 'Xuất CSV' : 'Xuất báo cáo CSV'}</span></button>}
+    </section>
+    {panel ? createPortal(<>
+      <QuickPeriods filters={filters} today={reportToday} selection={periodSelection} hasDraft={hasDraft} onApply={applyPeriod} />
+      <div className="panel-heading scope-heading">Phạm vi sản lượng</div>
+      {scopeControl}
+      {comparisonNote}
+      <div className="panel-update">
+        {data && <a className="source-link" href="#data-quality" aria-current={anchor === '#data-quality' ? 'location' : undefined} onClick={showDataQuality}>
+          <Database size={16} aria-hidden="true" />Nguồn dữ liệu<OpenArrow size={15} aria-hidden="true" />
+        </a>}
+        {reportStatus}
+        <button className="button" type="button" disabled={loading} onClick={refreshReport} aria-label="Tải lại báo cáo đang chọn"><RefreshCw size={15} aria-hidden="true" />Tải lại báo cáo</button>
+      </div>
+    </>, panel) : isReportView && scopeControl}
+    <div id="production-scope-report" role={isReportView ? 'tabpanel' : undefined} aria-labelledby={isReportView ? `production-scope-${filters.production_scope}` : undefined}>
+    {detail && <nav className="section-switch operation-switch" aria-label="Báo cáo khai thác">
+      {operations.map(([href,label])=><a key={href} href={href} aria-current={href===anchor?'page':undefined}>{label}</a>)}
+    </nav>}
+    {isReportView && reportControls}
     {isReportView && data && <>
       {data.meta.status === 'empty' && <div className="notice empty-notice" role="status"><Info size={19} aria-hidden="true" /><div><strong>Không có phát sinh trong kỳ đã chọn</strong><p>Hệ thống đã truy vấn thành công. Hãy chọn kỳ khác để xem dữ liệu sản xuất.</p></div></div>}
-      {!compact && review}
-      <section className="kpi-grid" aria-label="Chỉ tiêu tổng quan">
-        <Kpi title="Sản lượng thông qua" value={data.overview.total_tonnage} unit="tấn" trend={data.overview.trend_tonnage} comparison={comparisonMode(data.meta.filters)} status={data.overview.tonnage_status} icon={Activity} accent
-          partialLabel="Tạm tính trên số tấn đã ghi nhận" onInspect={data.meta.report_id ? (event) => inspect({}, 'Sản lượng thông qua', event) : null} />
-        <Kpi title={compact ? 'Container' : 'Container qua tác nghiệp'} value={data.overview.total_teu} unit="TEU" trend={data.overview.trend_teu} comparison={comparisonMode(data.meta.filters)} status={data.overview.teu_status} icon={Boxes}
-          partialLabel={unresolvedTeu > 0 ? `${formatNumber(unresolvedTeu)} bản ghi chưa tính được TEU` : 'Chỉ tính container đủ thông tin'}
-          onInspect={data.meta.report_id ? (event) => inspect({ cargo: 'Hàng container' }, 'Container qua tác nghiệp', event) : null} />
-        <Kpi title={compact ? 'Chuyến tàu' : 'Chuyến tàu có phát sinh'} value={data.overview.vessel_calls} unit="chuyến" trend={data.overview.trend_vessels} comparison={comparisonMode(data.meta.filters)} icon={Ship} digits={0} listLink="#voyages" />
-        {compact && <div className="kpi-card receipt-kpi">
-          <div className="kpi-top"><span>Phiếu tác nghiệp</span><span className="kpi-icon"><Database size={19} aria-hidden="true" /></span></div>
-          <p className="kpi-value">{formatNumber(data.overview.record_count, 0)}<span>phiếu</span></p>
-          <div className="kpi-bottom">{data.meta.review?.total > 0
-            ? <button type="button" className="kpi-link" aria-controls="receipt-details" onClick={() => receiptReview.current?.openAll()}>{formatNumber(data.meta.review.total, 0)} cần đối chiếu <OpenArrow size={13} aria-hidden="true" /></button>
-            : <a href="#data-quality" className="kpi-link">Nguồn dữ liệu <OpenArrow size={13} aria-hidden="true" /></a>}</div>
-        </div>}
-      </section>
-      {!panel && comparisonNote}
-      {compact ? review : progress}
-      <section id="production" aria-labelledby="production-title">
-        <div className="section-heading"><h2 id="production-title">Phân tích sản lượng</h2><span className="section-meta">{formatNumber(data.overview.record_count)} bản ghi tác nghiệp</span></div>
-        <div className="production-grid"><Suspense fallback={<div className="panel empty-panel" role="status">Đang tải biểu đồ…</div>}><History key={filterKey} allowCurve={compact} monthlyRows={data.history} dailyRows={data.daily_history} hasRecords={data.overview.record_count > 0} onInspect={data.meta.report_id ? (day, event) => inspect({ day }, `Sản lượng ngày ${formatDate(day)}`, event) : null} /></Suspense><Terminals rows={data.terminals} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} onInspect={data.meta.report_id ? (row, event) => inspect({ terminal: row.terminal_id }, row.name, event) : null} /></div>
-        {compact && progress}
-        <div className="breakdown-grid"><CargoBreakdown key={filterKey} rows={data.cargo} onInspect={data.meta.report_id ? (row, event) => inspect({ cargo: row.name }, row.name, event) : null} /><Breakdown title="Cơ cấu hướng hàng" rows={data.directions} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} icon={Ship} /></div>
-      </section>
-      <Voyages key={filterKey} rows={data.voyages} count={data.overview.vessel_calls} filters={filters} reportId={data.meta.report_id} apiBase={API_BASE} onRetry={() => requestReport(true)} />
-      <NativeUnits rows={data.native_units} />
-      <Customers rows={data.customers} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} onInspect={data.meta.report_id ? (row, event) => inspect({ customer_id: row.drilldown_customer_id || row.customer_id || 'unassigned', customer_terminal: row.terminal_id }, row.name, event) : null} />
     </>}
-    {!isReportView && <Management key={activeView} mode={activeView} activeTab={managementTab} onTabChange={setManagementTab} user={user} filters={filters} report={view.status === 'stale' || loading ? null : data} apiBase={API_BASE} preferredPeriodType={preferredPeriodType} onSelectPlan={selectPlan} onReportChange={() => requestReport(true)} onPlanBusyChange={onPlanBusyChange} />}
-    {isReportView && data && <><DataQuality meta={data.meta} /><footer className="dashboard-footer"><span>CẢNG NGHỆ TĨNH <span aria-hidden="true">/</span> Báo cáo sản lượng</span><span>{TERMINALS[filters.terminal]} · {formatDate(filters.end_date)}</span></footer></>}
+    {home && <ExecutiveOverview user={user} data={data} filters={filters} today={todayInVietnam(new Date(clock))}
+      revision={reportRequest.revision} onBusiness={onBusiness} metrics={metrics} receipts={receipts}
+      history={history} terminals={terminals} progress={progress} />}
+    {isReportView && data && !home && <>
+      {(!compact || anchor === '#data-quality') && review}
+      {(!compact || anchor === '#production') && <>
+        <section className="kpi-grid" aria-label="Chỉ tiêu tổng quan">{metrics}{receipts}</section>
+        {!panel && comparisonNote}
+        {!compact && progress}
+        <section id="production" aria-labelledby="production-title">
+          <div className="section-heading"><h2 id="production-title">Phân tích sản lượng</h2><span className="section-meta">{formatNumber(data.overview.record_count)} bản ghi tác nghiệp</span></div>
+          <div className="production-grid">{history}{terminals}</div>
+          {compact && progress}
+        </section>
+      </>}
+      {(!compact || anchor === '#cargo') && <section id="cargo" aria-label="Mặt hàng và hướng hàng">
+        <div className="breakdown-grid"><CargoBreakdown key={filterKey} rows={data.cargo} onInspect={data.meta.report_id ? (row, event) => inspect({ cargo: row.name }, row.name, event) : null} /><Breakdown title="Cơ cấu hướng hàng" rows={data.directions} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} icon={Ship} /></div>
+      </section>}
+      {(!compact || anchor === '#voyages') && <Voyages key={filterKey} rows={data.voyages} count={data.overview.vessel_calls} filters={filters} reportId={data.meta.report_id} apiBase={API_BASE} onRetry={() => requestReport(true)} />}
+      {(!compact || anchor === '#data-quality') && <NativeUnits rows={data.native_units} />}
+      {(!compact || anchor === '#customers') && <Customers rows={data.customers} total={data.overview.total_tonnage} hasSignedInput={hasSignedInput} tonnageStatus={data.overview.tonnage_status} onInspect={data.meta.report_id ? (row, event) => inspect(customerFilter(row), row.name, event) : null} />}
+    </>}
+    {!isReportView && <Management key={activeView} mode={activeView} reportControls={<>{scopeControl}{reportControls}</>} activeTab={managementTab} onTabChange={setManagementTab} user={user} filters={filters} report={view.status === 'stale' || loading ? null : data} apiBase={API_BASE} preferredPeriodType={preferredPeriodType} onSelectPlan={selectPlan} onReportChange={() => requestReport(true)} onPlanBusyChange={onPlanBusyChange} />}
+    {isReportView && data && (!compact || anchor === '#data-quality') && <><DataQuality meta={data.meta} voyages={data.overview.vessel_calls} /><footer className="dashboard-footer"><span>CẢNG NGHỆ TĨNH <span aria-hidden="true">/</span> Báo cáo sản lượng</span><span>{TERMINALS[filters.terminal]} · {formatDate(filters.end_date)}</span></footer></>}
     {isReportView && data && inspection && <OperationsExplorer key={data.meta.report_id} report={data} {...inspection} apiBase={API_BASE} onClose={() => setInspection(null)} onReloadReport={() => { setInspection(null); requestReport(true); }} />}
     </div>
   </div>;

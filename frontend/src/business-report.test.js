@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { businessCsv, businessTable, formatValue, monthLabel, monthTons, selectReport, signed, workbookPath } from './business-report.js';
+import { businessCsv, businessSelection, businessTable, invoiceCounts, formatValue, monthLabel, monthTons, selectReport, signed, workbookPath } from './business-report.js';
 
 function fixture() {
   const jan = {
@@ -362,4 +362,61 @@ test('Excel CSV escapes formulas and quoted text, keeps negatives numeric, and i
     '\uFEFF"Báo cáo"', '"Tên";"Tấn";"Tiền"', '"Đá; ""rời""";1,25;-400',
     '"\'  =1+1";;0', '"\'+1";"\'-2";"\'@SUM(A1)"', '"Tổng";1,25;-400', '"Dữ liệu Bravo"',
   ].join('\r\n'));
+});
+
+test('business view restores a valid month and permitted tab, including deep links', () => {
+  const snapshot = fixture();
+  assert.deepEqual(businessSelection(snapshot,null), {month:'',tab:'overview',view:'',mode:'posted',unavailable:false});
+  const requested={month:2,year:2026,tab:'goods',view:'missing',mode:'issued'};
+  assert.deepEqual(businessSelection(snapshot,requested), {
+    month:'2',tab:'goods',view:'missing',mode:'issued',unavailable:false,
+  });
+  for (const change of [{year:2025}, {month:4}]) {
+    const invalid=businessSelection(snapshot,{...requested,...change});
+    assert.equal(invalid.month,'');
+    assert.equal(invalid.unavailable,true);
+  }
+  const blocked=businessSelection(snapshot,{...requested,tab:'adjustments',mode:'invalid'});
+  assert.equal(blocked.tab,'overview');
+  assert.equal(blocked.mode,'posted');
+  snapshot.can_manage=true;
+  assert.equal(businessSelection(snapshot,{...requested,tab:'adjustments'}).tab,'adjustments');
+  assert.equal(businessSelection(snapshot,{...requested,month:null}).unavailable,false);
+});
+
+test('unassigned cargo by month retains signed values, zero weights and unknown weights', () => {
+  const snapshot=fixture();
+  snapshot.report.months[1].posted.audit.goods['']={lines:1,net:-3,vat:-1,tonQty:0};
+  const all=businessTable(selectReport(snapshot,'','posted'),'missing');
+  assert.deepEqual(all.rows,[['Tháng 01',1,5,1,6,null],['Tháng 02',1,-3,-1,-4,0]]);
+  assert.deepEqual(all.total,['Tổng cộng',2,2,0,2,0]);
+  const one=businessTable(selectReport(snapshot,'1','posted'),'missing');
+  assert.deepEqual(one.total,['Tổng cộng',1,5,1,6,null]);
+  const issued=businessTable(selectReport(snapshot,'','issued'),'missing');
+  assert.deepEqual(issued.rows,[]);
+  assert.equal(issued.total,null);
+  assert.match(businessCsv(all,[]),/"Tháng 02";1;-3;-1;-4;0/);
+});
+
+test('cargo classification review never double-counts any of the included types', () => {
+  const snapshot=fixture();
+  const old=businessTable(selectReport(snapshot,'','posted'),'methods');
+  assert.deepEqual(old.rows,[['Chưa xác định mặt hàng',1,5,1,6,null]]);
+  snapshot.report.months[1].posted.cargoReview={alias:cargo(), inferred:cargo(1,100,8,0), service:cargo()};
+  const mixed=businessTable(selectReport(snapshot,'','posted'),'methods');
+  assert.deepEqual(mixed.rows[1].slice(1),[1,100,8,108,0]);
+  assert.deepEqual(mixed.rows.at(-1),old.rows[0]);
+  assert.match(mixed.note,/cách phân loại cho 1\/2 tháng/);
+  assert.equal(mixed.total,null);
+});
+
+test('invoice overview counts blanks only among issued documents and keeps missing diagnostics unknown', () => {
+  const snapshot=fixture();
+  assert.deepEqual(invoiceCounts(selectReport(snapshot,'','posted')),{issued:3,missing:null});
+  snapshot.report.months[0].issued.invoiceStatuses={1:invoice(1,2,60,6,1)};
+  snapshot.report.months[1].issued.invoiceStatuses={2:invoice(2,2,200,15)};
+  for (const mode of ['posted','issued']) {
+    assert.deepEqual(invoiceCounts(selectReport(snapshot,'',mode)),{issued:3,missing:1});
+    assert.deepEqual(invoiceCounts(selectReport(snapshot,'2',mode)),{issued:2,missing:0});
+  }
 });

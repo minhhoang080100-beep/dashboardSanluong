@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, BriefcaseBusiness, ChartNoAxesCombined, CircleAlert, FilePenLine, FileSpreadsheet, Package, Printer, RefreshCw } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, LayoutGrid, ReceiptText, Weight, CircleAlert, FilePenLine, FileSpreadsheet, Package, Printer, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../api-client';
 import { readOnlyPreview } from '../preview/preview-mode';
-import { businessCsv, businessTable, formatValue as fmt, monthLabel, monthTons, selectReport, signed, workbookPath } from '../business-report';
+import { businessCsv, businessSelection, businessTable, invoiceCounts, formatValue as fmt, monthLabel, monthTons, selectReport, signed, sites, workbookPath } from '../business-report';
+import BusinessInvoices from './BusinessInvoices';
 import BusinessAdjustments from './BusinessAdjustments';
 import './Business.css';
 
 const tabs = [
+  ['overview', 'Tổng quan', LayoutGrid],
   ['revenue', 'Doanh thu', ChartNoAxesCombined],
-  ['volume', 'Sản lượng', Package],
+  ['volume', 'Tấn dịch vụ', Weight],
+  ['goods', 'Mặt hàng', Package],
+  ['invoices', 'Hóa đơn', ReceiptText],
   ['adjustments', 'Điều chỉnh', FilePenLine],
 ];
 const views = {
-  revenue: [['items','Theo khoản mục'], ['goods','Theo mặt hàng'], ['units','Theo đơn vị'],
-    ['months','Theo tháng'], ['statuses','Theo trạng thái']],
-  volume: [['invoiceTons','Theo hóa đơn Bravo'], ['unitTons','Theo xí nghiệp'], ['monthlyTons','Theo tháng']],
+  revenue: [['items','Theo khoản mục'], ['units','Theo đơn vị'], ['months','Theo tháng']],
+  volume: [['invoiceTons','Theo mặt hàng'], ['unitTons','Theo xí nghiệp'], ['monthlyTons','Theo tháng']],
+  goods: [['goods','Theo mặt hàng'], ['missing','Chưa xác định'], ['methods','Cách phân loại']],
+  invoices: [['statuses','Theo trạng thái']],
 };
 const modeNames = { posted:'Đã hạch toán', issued:'Chỉ đã phát hành' };
 const pageSize = 30;
@@ -36,6 +41,23 @@ function cards(ctx, tab) {
     ['Thiếu số lượng', fmt(unknownQty), 'Dòng đơn vị tấn chưa ghi lượng'],
   ];
   const original = ['Bravo trước VAT',fmt(net),fmt(docs)+' chứng từ · '+fmt(lines)+' dòng'];
+  const service = ['Tấn dịch vụ', fmt(tons), 'Theo hóa đơn, có thể tính lặp'];
+  const invoices = ['Số chứng từ',fmt(docs),fmt(lines)+' dòng hóa đơn'];
+  const sourceTotal = ['Tổng sau VAT',fmt(net+vat),'Bao gồm '+fmt(vat)+' đồng VAT'];
+  if (tab === 'overview') return [
+    ['Bravo trước VAT',fmt(net),'Đồng · Số gốc trên hóa đơn'],
+    service, invoices, sourceTotal,
+  ];
+  if (tab === 'goods') return [
+    original, service,
+    ['Chưa xác định mặt hàng',fmt(ctx.missingLines),'Dòng hóa đơn trong kỳ'],
+    ['Giá trị chưa phân loại',fmt(ctx.missing),'Đồng trước VAT'],
+  ];
+  if (tab === 'invoices') {
+    const counts = invoiceCounts(ctx);
+    return [original, invoices, ['Đã phát hành',fmt(counts.issued),'Chứng từ trong kỳ'],
+      ['Trống số HĐĐT',fmt(counts.missing),'Trong số đã phát hành']];
+  }
   if (changes.length) return [
     original,
     ['Điều chỉnh trước VAT',signed(plus),fmt(changes.length)+' khoản đã duyệt · VAT '+signed(taxPlus),color(plus)],
@@ -46,11 +68,11 @@ function cards(ctx, tab) {
     original,
     ['Thuế VAT',fmt(vat),'Đồng'],
     ['Tổng sau VAT',fmt(net+vat),'Đồng'],
-    ['Số chứng từ',fmt(docs),fmt(lines)+' dòng hóa đơn'],
+    invoices,
   ];
 }
 
-function Trend({ctx, tab, onSelect}) {
+function Trend({ctx, tab, onSelect, embedded}) {
   const {periods, mode, period} = ctx;
   const volume = tab === 'volume';
   const data = periods.map((m) => ({
@@ -59,9 +81,10 @@ function Trend({ctx, tab, onSelect}) {
   const valid = data.filter((d) => d.value != null);
   const peak = Math.max(1,...valid.map((d) => Math.abs(d.value)));
   const chosen = period ? data.find((d) => d.month === period) : valid.reduce((a,b) => !a || b.value > a.value ? b : a, null);
-  return <section className="biz-block biz-trend">
+  const Heading = embedded ? 'h3' : 'h2';
+  return <section className={embedded?'biz-trend':'biz-block biz-trend'}>
     <div className="biz-row">
-      <h2>{volume ? 'Tấn dịch vụ trên hóa đơn' : 'Doanh thu Bravo trước VAT'}</h2>
+      <Heading className={embedded?'biz-small-caption':''}>{volume ? 'Tấn dịch vụ trên hóa đơn' : 'Doanh thu Bravo trước VAT'}</Heading>
       {chosen && <span>{period ? '' : 'Cao nhất · '}{monthLabel(chosen.month)} &nbsp;
         <b>{fmt(chosen.value)} {volume?'tấn':'đ'}</b>
       </span>}
@@ -80,19 +103,87 @@ function Trend({ctx, tab, onSelect}) {
   </section>;
 }
 
-function Table({model, title, noteFirst}) {
+function Overview({ctx, navigate, pending, manage}) {
+  const [tons,setTons] = useState(false);
+  const units = businessTable(ctx,'units');
+  const highlights = businessTable(ctx,'items').rows.filter((r) => r[1] != null)
+    .sort((a,b) => Math.abs(b[1])-Math.abs(a[1])).slice(0,5);
+  const max = Math.max(1, ...highlights.map((r) => Math.abs(r[1])));
+  const {taxMismatch,vatDelta} = ctx.revenueNotes;
+  const issues = [
+    ctx.missingLines > 0 && ['goods','missing',fmt(ctx.missingLines)+' dòng chưa rõ mặt hàng',fmt(ctx.missing)+' đ trước VAT'],
+    manage && pending > 0 && ['adjustments','',fmt(pending)+' điều chỉnh chờ duyệt','Xem đề nghị trong kỳ'],
+    ctx.unknownQty > 0 && ['volume','invoiceTons',fmt(ctx.unknownQty)+' dòng thiếu số lượng','Chưa ghi nhận số tấn'],
+    ctx.repeatTons > 0 && ['volume','invoiceTons',fmt(ctx.repeatTons)+' chứng từ có thể lặp tấn','Cùng lô hàng qua nhiều dịch vụ'],
+    taxMismatch > 0 && ['invoices','statuses',fmt(taxMismatch)+' chứng từ lệch VAT',
+      vatDelta == null ? 'Xem chi tiết hóa đơn' : signed(vatDelta)+' đồng so với VAT đầu chứng từ'],
+  ].filter(Boolean);
+  return <div className="biz-overview">
+    <section className="biz-block biz-trends">
+      <div className="biz-row">
+        <h2>Diễn biến theo tháng</h2>
+        <div className="biz-choice" role="group" aria-label="Chỉ tiêu biểu đồ">
+          <button type="button" aria-pressed={!tons} onClick={()=>setTons(false)}>Trước VAT</button>
+          <button type="button" aria-pressed={tons} onClick={()=>setTons(true)}>Tấn hóa đơn</button>
+        </div>
+      </div>
+      <Trend ctx={ctx} tab={tons?'volume':'revenue'} onSelect={(month)=>navigate({month})} embedded/>
+    </section>
+    <section className="biz-block biz-checks">
+      <h2><CircleAlert size={18}/> Cần chú ý</h2>
+      {issues.length ? issues.map(([tab,view,title,description]) =>
+        <button key={title} type="button" onClick={()=>navigate({tab,view})}>
+          <span><b>{title}</b><small>{description}</small></span><ChevronRight size={16}/>
+        </button>) : <p className="biz-note">Chưa ghi nhận cảnh báo trong kỳ.</p>}
+    </section>
+    <section className="biz-block biz-ranking">
+      <div className="biz-row"><h2>Khoản mục lớn nhất</h2>
+        <button type="button" className="biz-link" onClick={()=>navigate({tab:'revenue',view:'items'})}>
+          Xem tất cả <ArrowRight size={15}/>
+        </button>
+      </div>
+      <p>Doanh thu gốc trước VAT · Đồng</p>
+      {highlights.length ? highlights.map(([label,value])=>
+        <div key={label}><span>{label}</span><b className={value<0?'biz-down':''}>{fmt(value)}</b>
+          <i aria-hidden="true"><i style={{width:Math.abs(value)*100/max+'%'}}/></i></div>) :
+        <p>Chưa có khoản mục trong kỳ.</p>}
+    </section>
+    <section className="biz-block biz-ranking">
+      <div className="biz-row"><h2>Theo đơn vị</h2>
+        <button type="button" className="biz-link" onClick={()=>navigate({tab:'revenue',view:'units'})}>
+          Chi tiết <ArrowRight size={15}/>
+        </button>
+      </div>
+      <p>Doanh thu gốc trước VAT · Đồng</p>
+      {units.rows.map(([label,value])=>
+        <div key={label}><span>{label}</span><b className={value<0?'biz-down':''}>{fmt(value)}</b></div>)}
+      <small>Cửa Lò bao gồm Bến số 5. Thu nhập khác chưa phân bổ cho từng đơn vị.</small>
+    </section>
+  </div>;
+}
+
+function Table({model, title, rowAction}) {
   const [page, setPage] = useState(0);
+  const region=useRef(null);
   const {rows, headers, total, note, signs} = model;
   const pages = Math.ceil(rows.length / pageSize);
   const index = Math.min(page,Math.max(0,pages-1));
-  const row = (cells,key) => <tr key={key}>{cells.map((x,i) => i===0
-    ? <th scope="row" key={i}>{x}</th>
+  function turn(next) {
+    setPage(next);
+    region.current?.focus({preventScroll:true});
+    region.current?.scrollIntoView({block:'start'});
+  }
+  const row = (cells,key) => {
+    const action = key!=='total' && rowAction(cells[0]);
+    return <tr key={key}>{cells.map((x,i) => i===0
+    ? <th scope="row" key={i}>{action ?
+      <button type="button" className="biz-cell-link" onClick={action}>{x}<ChevronRight size={15}/></button> : x}</th>
     : <td key={i} data-label={headers[i]} className={typeof x === 'string' ? 'biz-text' : signs.includes(i) ? color(x) : ''}>
       {signs.includes(i) ? signed(x) : fmt(x)}
     </td>)}</tr>;
+  };
   return <>
-    {noteFirst && <p className="biz-note">{note}</p>}
-    {rows.length ? <div className="biz-scroll" role="region" tabIndex={0} aria-label={title}>
+    {rows.length ? <div ref={region} className="biz-scroll" role="region" tabIndex={0} aria-label={title}>
       <table><thead><tr>{headers.map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead>
         <tbody>{rows.slice(index*pageSize,(index+1)*pageSize).map(row)}</tbody>
         {total && <tfoot>{row(total,'total')}</tfoot>}
@@ -100,10 +191,13 @@ function Table({model, title, noteFirst}) {
     </div> : <p className="biz-note">Chưa có dòng phù hợp với lựa chọn này.</p>}
     {pages>1 && <div className="biz-page">
       <span>{fmt(rows.length)} dòng · Trang {index+1}/{pages}</span>
-      <button type="button" aria-label="Trang trước" disabled={index===0} onClick={()=>setPage(index-1)}><ArrowLeft size={16}/></button>
-      <button type="button" aria-label="Trang sau" disabled={index===pages-1} onClick={()=>setPage(index+1)}><ArrowRight size={16}/></button>
+      <button type="button" aria-label="Trang trước" disabled={index===0} onClick={()=>turn(index-1)}><ArrowLeft size={16}/></button>
+      <button type="button" aria-label="Trang sau" disabled={index===pages-1} onClick={()=>turn(index+1)}><ArrowRight size={16}/></button>
     </div>}
-    {!noteFirst && <p className="biz-note">{note}</p>}
+    <details className="biz-evidence">
+      <summary>Giải thích số liệu</summary>
+      <p className="biz-note">{note}</p>
+    </details>
   </>;
 }
 
@@ -154,88 +248,175 @@ function WorkbookButton({ctx, onForbidden}) {
   </>;
 }
 
-function ReportTable({ctx,tab,busy,onForbidden}) {
+function focusSelection(group) {
+  requestAnimationFrame(()=>{
+    const target=group.current?.querySelector('[aria-pressed="true"]');
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'nearest'});
+  });
+}
+
+function MissingGoodsSummary({ctx,manage,canLookup}) {
+  // Restrict the existing service-tonnage calculation to unclassified lines.
+  // Only the quantity is available by unit, never prorate the invoice amount.
+  const audit = ctx.audit.filter(a => a.goods['']?.lines).map(a => ({goods: {'': a.goods['']}}));
+  const {total} = businessTable({audit}, 'unitTons');
+  const units = Object.entries(sites).map(([key,label],i) => [key,label,total?.[i+1]])
+    .filter(([, , value]) => Number.isFinite(value));
+  return <aside className="biz-missing" aria-label="Chi tiết nhóm chưa xác định mặt hàng">
+    {units.length > 0 ? <>
+      <h3>Tấn dịch vụ đã ghi nhận của nhóm chưa xác định</h3>
+      <dl>{units.map(([key,label,value]) =>
+        <div key={key}><dt>{label}{key==='cl' && ' (gồm Cầu 5)'}</dt><dd>{fmt(value)} tấn</dd></div>
+      )}</dl>
+      <p>Một lô hàng có thể có nhiều dịch vụ. Không cộng số tấn này vào sản lượng thông qua.</p>
+    </> : <p>Chưa đủ dữ liệu để tách tấn dịch vụ theo đơn vị cho nhóm này.</p>}
+    {!canLookup && <p className="biz-missing-access">
+      {manage ? 'Bản tổng hợp chưa hỗ trợ xem từng dòng. Cần kết nối trực tiếp với Bravo và cập nhật báo cáo để tra cứu hóa đơn.'
+        : 'Bạn có quyền xem số tổng hợp. Để tra cứu từng dòng hóa đơn, hãy liên hệ quản trị viên phụ trách cả hai xí nghiệp.'}
+    </p>}
+  </aside>;
+}
+
+function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
+  const controls=useRef(null);
   const choices = views[tab].filter(([id]) => id!=='unitTons' || ctx.hasUnits);
-  const [selected, setSelected] = useState(choices[0][0]);
   const [combined, setCombined] = useState(false);
-  const [view,title] = choices.find(([id])=>id===selected) || choices[0];
+  const [view,title] = choices.find(([id])=>id===selection.view) || choices[0];
   const model = businessTable(ctx, view, combined);
-  const heading = title + (combined && view==='items' ? ' · Gộp 001 và 002' : '');
+  const heading = (view==='missing' ? 'Mặt hàng chưa xác định theo tháng' :
+    view==='methods' ? 'Căn cứ phân loại bổ sung' : title) + (combined && view==='items' ? ' · Gộp 001 và 002' : '');
   function exportCsv() {
     const csv = businessCsv(model, [heading,ctx.name,modeNames[ctx.mode],ctx.asOf, 'Tiền tính bằng đồng']);
     const filename = ['Kinh-doanh',ctx.report.year,ctx.period||'luy-ke',view,ctx.mode].join('-')+'.csv';
     download(new Blob([csv],{type:'text/csv;charset=utf-8'}),filename);
   }
-  return <section className="biz-block">
-    <div className="biz-row">
-      <div className="biz-choice" role="group" aria-label="Bảng chi tiết">{choices.map(([id,text])=>
-        <button type="button" key={id} aria-pressed={view===id} onClick={()=>setSelected(id)}>{text}</button>)}</div>
+  function rowAction(label) {
+    if (label==='Chưa xác định mặt hàng' && (view==='goods' || view==='methods')) {
+      return ()=>{
+        navigate({view:'missing'});
+        focusSelection(controls);
+      };
+    }
+    if (view==='missing' && canLookup) {
+      const item = ctx.months.find((m)=>monthLabel(m.month)===label);
+      if (item) return ()=>navigate({tab:'invoices', month:String(item.month), view:'missingOnly'});
+    }
+    return null;
+  }
+  return <section className="biz-block biz-details">
+    <div className={choices.length>1 ? 'biz-row' : 'biz-row biz-caption biz-single'}>
+      {choices.length>1 ? <div ref={controls} className="biz-choice" role="group" aria-label="Bảng chi tiết">{choices.map(([id,text])=>
+        <button type="button" key={id} aria-pressed={view===id} onClick={()=>navigate({view:id})}>{text}</button>)}</div> :
+        <h2>{heading} · {ctx.name}</h2>}
       <div className="biz-actions">
         <button type="button" onClick={()=>window.print()} title="In trang hiện tại"><Printer size={16}/>In trang</button>
-        <button type="button" disabled={busy || !model.rows.length} onClick={exportCsv}><ArrowDownToLine size={16}/>Xuất CSV</button>
-        {!busy && <WorkbookButton key={[ctx.period,ctx.mode].join(':')} ctx={ctx} onForbidden={onForbidden}/>}
+        <button type="button" disabled={busy || !model.rows.length} onClick={exportCsv} title="Chỉ xuất bảng này, gồm tất cả các trang">
+          <ArrowDownToLine size={16}/>Xuất CSV
+        </button>
       </div>
     </div>
-    <p className="biz-export-note">Excel gồm doanh thu và sản lượng từ số gốc Bravo, chưa cộng điều chỉnh. CSV chỉ xuất bảng đang xem.</p>
-    <div className="biz-row biz-caption">
+    {choices.length>1 && <div className="biz-row biz-caption">
       <h2>{heading} · {ctx.name}</h2>
       {view==='items' && <label><input type="checkbox" checked={combined} onChange={(e)=>setCombined(e.target.checked)}/> Xem chung 001 và 002</label>}
-    </div>
-    <Table model={model} title={heading} noteFirst={tab==='volume'} key={[view,ctx.mode,ctx.period,combined].join(':')}/>
+      {view==='missing' && ctx.missingLines>0 && canLookup &&
+        <button type="button" disabled={busy} className="biz-accent biz-missing-lookup" onClick={()=>navigate({tab:'invoices',view:'missingOnly'})}>
+          <ReceiptText size={16} aria-hidden="true"/>Tra cứu {fmt(ctx.missingLines)} dòng hóa đơn
+        </button>}
+    </div>}
+    {view==='missing' && ctx.missingLines>0 && <MissingGoodsSummary ctx={ctx} manage={manage} canLookup={canLookup}/>}
+    {view==='methods' && <p className="biz-advice">Chỉ gồm các dòng cần phân loại thêm. Mỗi dòng đã được tính trong bảng mặt hàng. Cần kiểm tra các dòng suy ra trước khi chốt.</p>}
+    <Table model={model} title={heading} rowAction={rowAction} key={[view,ctx.mode,ctx.period,combined].join(':')}/>
   </section>;
 }
 
-function Workspace({snapshot, user, onSave, busy, onReload, error, onForbidden}) {
+function preferenceKey(user) {
+  return 'port-business-view-'+user.id;
+}
+function initialView(snapshot, user, request) {
+  if (request) return businessSelection(snapshot, request);
+  let saved;
+  try { saved=JSON.parse(sessionStorage.getItem(preferenceKey(user))); } catch { /* Private browser. */ }
+  return businessSelection(snapshot, saved?.year===snapshot.report.year ? saved : null);
+}
+
+function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, error, onForbidden}) {
   const {report, adjustments, can_manage: manage} = snapshot;
-  const [activeTab,setTab] = useState('revenue');
-  const [period,setPeriod] = useState('');
-  const [filter,setFilter] = useState('posted');
+  const [selection,setSelection] = useState(()=>initialView(snapshot,user,initialSelection));
   const allowedTabs=tabs.filter(([id])=>manage || id!=='adjustments');
-  const tab=allowedTabs.some(([id])=>id===activeTab)?activeTab:'revenue';
-  const mode=tab==='adjustments'?'posted':filter;
-  const ctx=selectReport(snapshot,period,mode);
-  const pending=adjustments.filter((a)=>a.status==='pending' && (!ctx.period||String(a.month)===ctx.period)).length;
+  const tab=allowedTabs.some(([id])=>id===selection.tab)?selection.tab:'overview';
+  const mode=tab==='adjustments'?'posted':selection.mode;
+  const ctx=selectReport(snapshot,selection.month,mode);
+  const pending=adjustments.filter((a)=>a.report_id===report.report_id && a.status==='pending' && (!ctx.period||String(a.month)===ctx.period)).length;
+  const canLookup=manage && snapshot.can_lookup_invoices===true;
+  const switchBar=useRef(null);
+
+  function navigate(next) {
+    if (busy) return;
+    setSelection((old)=>({...old, ...(next.tab ? {view:''} : {}), ...next, unavailable:false}));
+    if (next.tab && next.view!=='missingOnly') focusSelection(switchBar);
+  }
+
+  useEffect(()=>{
+    const saved={year:report.year, tab, month:ctx.period, mode:selection.mode, view:selection.view};
+    try { sessionStorage.setItem(preferenceKey(user),JSON.stringify(saved)); } catch { /* Optional preference. */ }
+  },[user,report.year,tab,ctx.period,selection.mode,selection.view]);
+
   return <>
     <div className="biz-row biz-head">
       <div><h1><BriefcaseBusiness size={24} aria-hidden="true"/>Kinh doanh</h1>
-        <p>Hóa đơn Bravo · Cập nhật lúc {ctx.asOf} · Đơn vị tiền tệ VND</p></div>
+        <p>Bravo · {ctx.asOf} · VND</p></div>
       <div className="biz-actions">
-        <label>Kỳ báo cáo <select aria-label="Kỳ báo cáo" value={ctx.period} disabled={busy} onChange={(e)=>setPeriod(e.target.value)}>
+        <label>Kỳ báo cáo <select aria-label="Kỳ báo cáo" value={ctx.period} disabled={busy} onChange={(e)=>navigate({month:e.target.value})}>
           <option value="">Tất cả {ctx.periods.length} tháng · {report.year}</option>
           {ctx.periods.map(({month})=><option key={month} value={month}>{monthLabel(month)}/{report.year}</option>)}
         </select></label>
-        <button type="button" disabled={busy} onClick={onReload} title="Cập nhật từ Bravo nếu đã đến hạn"><RefreshCw size={16}/>Tải lại</button>
+        {tab!=='adjustments' && <label>Trạng thái hóa đơn <select aria-label="Trạng thái hóa đơn" value={mode} disabled={busy} onChange={(e)=>navigate({mode:e.target.value})}>
+          {Object.entries(modeNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}
+        </select></label>}
+        <button type="button" disabled={busy} onClick={onReload} aria-label="Tải lại" title="Cập nhật từ Bravo nếu đã đến hạn"><RefreshCw size={16}/><span>Tải lại</span></button>
+        {tab!=='adjustments' && !busy && <WorkbookButton key={[ctx.period,ctx.mode,report.report_id].join(':')} ctx={ctx} onForbidden={onForbidden}/>}
       </div>
     </div>
+    <p className="biz-print-context">{ctx.name} · {modeNames[ctx.mode]} · {allowedTabs.find(([id])=>id===tab)[1]}</p>
     {error && <p className="biz-error" role="alert">{error}</p>}
+    {(selection.unavailable || selection.month!==ctx.period) && <p className="biz-warning" role="status">Kỳ đã chọn chưa có dữ liệu Bravo. Đang xem {ctx.name}.</p>}
     {snapshot.refresh_status==='failed' && <p className="biz-error" role="alert">Chưa cập nhật được Bravo. Đang giữ bản gần nhất lúc {ctx.asOf}. Vui lòng thử lại sau một phút.</p>}
     {snapshot.refresh_status==='busy' && <p className="biz-note" role="status">Đang cập nhật Bravo. Hãy tải lại sau ít phút để xem kết quả.</p>}
     {snapshot.refresh_status==='year' && <p className="biz-note" role="status">Chưa có hóa đơn năm mới. Đang xem báo cáo năm {report.year}.</p>}
-    <div className="biz-row biz-switch">
+    <div className="biz-row biz-switch" ref={switchBar}>
       <div className="biz-choice" role="group" aria-label="Báo cáo Kinh doanh">
         {allowedTabs.map(([id,name,Icon])=>
-          <button key={id} disabled={busy} type="button" aria-pressed={tab===id} onClick={()=>setTab(id)}>
-            <Icon size={17}/>{name}{id==='adjustments' && pending>0 && <span className="biz-badge">{pending}</span>}
+          <button key={id} disabled={busy} type="button" aria-pressed={tab===id} onClick={()=>navigate({tab:id})}>
+            <Icon size={17} aria-hidden="true"/>{name}{id==='adjustments' && pending>0 && <span className="biz-badge">{pending}</span>}
           </button>)}
       </div>
-      {tab!=='adjustments' && <label>Trạng thái hóa đơn <select value={mode} onChange={(e)=>setFilter(e.target.value)}>
-        {Object.entries(modeNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}
-      </select></label>}
+      {tab!=='adjustments' && <small>Excel gồm doanh thu và tấn dịch vụ gốc, chưa cộng điều chỉnh.</small>}
     </div>
     <Metrics items={cards(ctx,tab)}/>
-    {tab==='revenue' && ctx.revenueNotes.warning && <p role="status" className="biz-warning">
+    {ctx.changes.length>0 && tab!=='adjustments' && <p className="biz-export-scope">Tệp Excel luôn dùng số gốc trước điều chỉnh.</p>}
+    {tab==='overview' && ctx.changes.length>0 &&
+      <div className="biz-row biz-correction">Sau duyệt trước VAT · {fmt(ctx.net+ctx.plus)} đồng ({signed(ctx.plus)} đồng)
+        <button className="biz-link" type="button" onClick={()=>navigate({tab:'revenue'})}>Xem doanh thu <ArrowRight size={15}/></button></div>}
+    {tab==='overview' && <Overview ctx={ctx} navigate={navigate} pending={pending} manage={manage}/>}
+    {tab==='volume' && <p className="biz-advice">Số tấn trên hóa đơn có thể lặp khi cùng một lô hàng dùng nhiều dịch vụ. Xem sản lượng thông qua trong mục Khai thác.</p>}
+    {tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
+      <button type="button" className="biz-attention" onClick={()=>navigate({view:'missing'})}>
+        <CircleAlert size={17}/><span>{fmt(ctx.missingLines)} dòng thiếu mặt hàng · Xem theo tháng</span><ArrowRight size={17}/>
+      </button>}
+    {tab==='invoices' && ctx.revenueNotes.warning && <p role="status" className="biz-warning">
       <CircleAlert aria-hidden="true" size={17}/>{ctx.revenueNotes.warning}
     </p>}
-    {tab!=='adjustments' && <>
-      <Trend ctx={ctx} tab={tab} onSelect={setPeriod}/>
-      <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} onForbidden={onForbidden}/>
-    </>}
+    {(tab==='volume' || tab==='revenue') && <Trend ctx={ctx} tab={tab} onSelect={(month)=>navigate({month})}/>}
+    {views[tab] && <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} selection={selection} navigate={navigate} manage={manage} canLookup={canLookup}/>}
+    {tab==='invoices' && manage && <BusinessInvoices key={[ctx.period,mode,report.report_id,selection.view].join(':')} ctx={ctx}
+      enabled={canLookup} onForbidden={onForbidden} missingOnly={selection.view==='missingOnly'}/>}
     {manage && <div hidden={tab!=='adjustments'}><BusinessAdjustments user={user} report={report}
       period={ctx.period} adjustments={adjustments} onSave={onSave} busy={busy} readOnly={readOnlyPreview}/></div>}
   </>;
 }
 
-export default function Business({ user, onBusy }) {
+export default function Business({ user, onBusy, initialSelection }) {
   const [snapshot,setSnapshot] = useState(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
@@ -286,7 +467,7 @@ export default function Business({ user, onBusy }) {
     }
   }
   return <div className="biz-root" aria-busy={busy}>
-    {snapshot ? <Workspace key={snapshot.report.report_id} snapshot={snapshot} user={user}
+    {snapshot ? <Workspace key={snapshot.report.year} snapshot={snapshot} user={user} initialSelection={initialSelection}
       onSave={save} onReload={reload} onForbidden={forbidden} busy={busy} error={error}/> :
       error ? <div className="biz-block biz-empty" role="alert"><CircleAlert size={28}/><h2>Chưa tải được báo cáo Kinh doanh</h2>
         <p>{error}</p><button type="button" onClick={reload}>Thử lại</button></div> : <p role="status">Đang tải báo cáo Kinh doanh…</p>}

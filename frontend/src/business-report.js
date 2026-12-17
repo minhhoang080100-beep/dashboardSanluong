@@ -2,8 +2,8 @@ const numbers = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
 export const formatValue = (n) => n == null ? '—' : typeof n === 'number' ? numbers.format(n) : n;
 export const signed = (n) => (n > 0 ? '+' : '') + formatValue(n);
 export const monthLabel = (m) => 'Tháng ' + String(m).padStart(2, '0');
-const sites = { cl: 'Cửa Lò', bt: 'Bến Thủy', vp: 'Văn phòng', other: 'Thu nhập khác' };
-const invoiceLabels = {
+export const sites = { cl: 'Cửa Lò', bt: 'Bến Thủy', vp: 'Văn phòng', other: 'Thu nhập khác' };
+export const invoiceLabels = {
   0: 'Chưa phát hành',
   1: 'Đã phát hành, chưa thanh toán',
   2: 'Đã phát hành, đã thanh toán',
@@ -37,6 +37,33 @@ export function monthTons(stats) {
   return known(Object.values(stats.audit.goods), (g) => g.tonQty);
 }
 
+export function businessSelection(snapshot, choice) {
+  const {report, can_manage: manage} = snapshot;
+  const sameYear = choice?.year === report.year;
+  const wanted = String(choice?.month ?? '');
+  const present = [...report.months, ...(report.provisional || [])].some((m) => String(m.month) === wanted);
+  const tab = ['overview', 'revenue', 'volume', 'goods', 'invoices', ...(manage ? ['adjustments'] : [])].includes(choice?.tab)
+    ? choice.tab : 'overview';
+  return {
+    tab,
+    month: sameYear && present ? wanted : '',
+    mode: choice?.mode === 'issued' ? 'issued' : 'posted',
+    view: typeof choice?.view === 'string' ? choice.view : '',
+    unavailable: Boolean(choice && (!sameYear || (wanted && !present))),
+  };
+}
+
+export function invoiceCounts(ctx) {
+  // Use only the source's issued subset, including issued invoices with blank numbers.
+  const issued = ctx.months.map((m) => m.issued);
+  const statuses = issued.flatMap((s) => Object.values(s.invoiceStatuses ?? {}));
+  return {
+    issued: pull(issued, 'docs'),
+    missing: issued.some((s) => s.docs && !Object.keys(s.invoiceStatuses ?? {}).length)
+      ? null : pull(statuses, 'missingNumbers'),
+  };
+}
+
 function revenueNotes(stats) {
   const taxMismatch = pull(stats, 'taxMismatch');
   const vatDelta = summary(stats, (s) => s.taxMismatch === 0 ? 0 : s.vatDelta);
@@ -52,7 +79,7 @@ function revenueNotes(stats) {
   if (others.length) notes.push('Tổng trước VAT có ' + formatValue(pull(others, 0)) + ' đồng thu nhập khác (TK 711).');
   if (vatOnlyCount > 0) notes.push('Trong phạm vi báo cáo, ' + formatValue(vatOnlyCount) + ' chứng từ có tiền trước VAT bằng 0'
     + (vatOnly == null ? ' và phát sinh VAT.' : ', tổng VAT ' + signed(vatOnly) + ' đồng.'));
-  return {warning, notes};
+  return {warning, notes, taxMismatch, vatDelta};
 }
 
 export function selectReport(snapshot, period, mode) {
@@ -175,6 +202,36 @@ function goodsTable(ctx) {
     ['Tổng cộng', lines, net, vat, gross(net, vat), tons]);
 }
 
+function cargoIssues({months, mode, audit, missing, missingLines}) {
+  const groups = audit.map((item) => item.goods['']);
+  const values = groups.filter((g) => g?.lines);
+  const rows = months.flatMap((m, index) => {
+    const g = groups[index];
+    return g?.lines ? [[monthLabel(m.month), g.lines, g.net, g.vat, gross(g.net, g.vat), g.tonQty]] : [];
+  });
+  const vat = pull(values, 'vat');
+  return table(['Tháng', 'Dòng', 'Trước VAT', 'VAT', 'Sau VAT', 'Tấn dịch vụ'], rows,
+    'Các dòng ' + (mode === 'issued' ? 'đã phát hành' : 'đã hạch toán')
+    + ' chưa đủ thông tin để gắn mặt hàng. Số tiền đã nằm trong tổng Bravo. Dấu gạch ngang là chưa ghi nhận số tấn.',
+    rows.length ? ['Tổng cộng', missingLines, missing, vat, gross(missing, vat), known(values, (g) => g.tonQty)] : null);
+}
+
+function cargoMethods(ctx) {
+  const review = ctx.stats.map((s) => s.cargoReview).filter(Boolean);
+  const breakdown = [
+    ['Khớp mã ngoài danh mục', review.map((r) => r.alias)],
+    ['Suy ra từ diễn giải hoặc mã dịch vụ', review.map((r) => r.inferred)],
+    ['Dịch vụ không gắn mặt hàng', review.map((r) => r.service)],
+    ['Chưa xác định mặt hàng', ctx.audit.map((a) => a.goods['']).filter(Boolean)],
+  ];
+  const rows = breakdown.filter(([, parts]) => parts.length).map(([name, parts]) => {
+    const net = pull(parts, 'net'), vat = pull(parts, 'vat');
+    return [name, pull(parts, 'lines'), net, vat, gross(net, vat), known(parts, (p) => p.tonQty)];
+  });
+  return table(['Cách phân loại', 'Dòng', 'Trước VAT', 'VAT', 'Sau VAT', 'Tấn dịch vụ'], rows,
+    'Chỉ gồm những dòng cần phân loại thêm, đã nằm trong tổng Bravo. ' + cargoNote(ctx));
+}
+
 function statusTable({stats, months}) {
   const groups = new Map();
   for (const item of stats) {
@@ -275,6 +332,8 @@ export function businessTable(ctx, view, combined = false) {
   if (view === 'unitTons') return unitTons(ctx);
   let model;
   if (view === 'goods') model = goodsTable(ctx);
+  else if (view === 'missing') model = cargoIssues(ctx);
+  else if (view === 'methods') model = cargoMethods(ctx);
   else if (view === 'items' || view === 'months') model = amountRows(ctx, view === 'months', combined);
   else if (view === 'units') model = unitTable(ctx);
   else if (view === 'statuses') model = statusTable(ctx);

@@ -4,8 +4,30 @@
 .management-heading h2 { font-size: 21px; font-weight: 650; }
 .management-heading h3 { font-size: 18px; font-weight: 600; line-height: 1.4; }
 .management-heading > span { color: var(--text-muted); font-size: 13px; }
-.management-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; overflow-x: auto; scrollbar-width: thin; border: 1px solid var(--border-color); border-radius: 12px; margin-bottom: 24px; padding: 5px; background: var(--surface-muted); }
-.management-tabs button { min-height: 42px; border: 1px solid transparent; padding: 9px 16px; border-radius: 9px; background: transparent; color: var(--text-muted); white-space: nowrap; font-size: 13px; font-weight: 500; line-height: 1.5; transition: background .15s, color .15s; }
+.management .management-tabs { display: flex; flex-wrap: wrap; gap: 6px; width: fit-content; max-width: 100%; overflow: visible; border: 1px solid var(--border-color); border-radius: 12px; margin-bottom: 18px; padding: 5px; background: var(--surface-muted); }
+.management .management-tabs button {
+  display: inline-flex;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background .15s, color .15s;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: center;
+  text-wrap: balance;
+}
+.management .management-tabs button svg { flex-shrink: 0; }
+.management .management-tabs button:disabled { cursor: wait; opacity: .6; }
+.management .management-tabs button:enabled:hover { color: var(--primary-color); }
 .management-tabs button[aria-selected="true"] { background: var(--surface); border-color: var(--border-color); color: var(--primary-color); font-weight: 600; }
 .management-stack { display: grid; gap: 22px; }
 .management-card { min-width: 0; border: 1px solid var(--border-color); border-radius: 12px; padding: 24px; background: var(--surface); }
@@ -39,8 +61,6 @@
 .management tr.plan-saved-row { background: var(--surface-selected); }
 .management tr.plan-saved-row:focus { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .plan-approved-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.management-secondary-progress > summary { color: var(--text-muted); font-size: 13px; cursor: pointer; }
-.management-secondary-progress > .management-caption { margin: 12px 0; }
 .management-actions, .management-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
 .management-actions > span { color: var(--text-muted); font-size: 12px; }
 .management-editor { margin: 18px 0; border: 1px solid var(--border-color); border-radius: 11px; padding: 16px 18px; background: var(--surface-muted); }
@@ -219,6 +239,28 @@
 @container plans (max-width: 440px) {
   .management .plans-table tbody tr { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 14px; }
   .management .plans-table .plan-actions-cell { grid-column: auto; }
+  .management .plans-section .plan-header-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .management .plans-section .plan-header-actions .button { min-width: 0; padding-inline: 6px; white-space: normal; }
+}
+/* Default list and approval filters share a single row. Dated periods need a second row. */
+.plans-section .plan-header-actions .plan-filter-toggle { display: none; }
+@container plans (min-width: 901px) {
+  .plans-section .plan-filter-panel:is([data-period="all"], [data-period="voyage"]) {
+    display: grid;
+    grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr);
+    align-items: start;
+    gap: 0 16px;
+  }
+  .plans-section .plan-filter-panel .plan-list-filters:is([data-period="all"], [data-period="voyage"]) {
+    grid-template-columns: minmax(156px, .85fr) minmax(214px, 1.15fr);
+    gap: 16px;
+  }
+  .plans-section .plan-filter-panel:is([data-period="all"], [data-period="voyage"]) .plan-list-secondary-filters {
+    grid-template-columns: minmax(168px, .8fr) minmax(0, 1.2fr);
+    gap: 16px;
+    margin: 0;
+  }
+  .plans-section .plan-filter-footer { grid-column: 1 / -1; margin-top: 12px; padding-top: 10px; }
 }
 @container plans (max-width: 900px) {
   .plans-section .plan-list-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "kind terminal" "period period"; gap: 16px; }
@@ -232,7 +274,10 @@
   .plans-section .plan-list-title { flex-basis: 100%; }
   .plans-section .plan-header-actions { width: 100%; }
   .plans-section .plan-header-actions .button { flex: 1 1 auto; }
-  .plans-section .plan-header-actions .primary { flex-basis: 100%; }
+  .plans-section .plan-header-actions .plan-filter-toggle { display: inline-flex; }
+  .plans-section .plan-filter-panel[data-expanded="false"] { padding-block: 8px; }
+  .plans-section .plan-filter-panel[data-expanded="false"] :is(.plan-list-filters, .plan-list-secondary-filters, .plan-deleted-toggle) { display: none; }
+  .plans-section .plan-filter-panel[data-expanded="false"] .plan-filter-footer { margin: 0; border: 0; padding: 0; }
   .plans-section .plan-filter-panel { padding: 16px; }
   .plans-section .plan-list-filters,
   .plans-section .plan-list-filters:is([data-period="all"], [data-period="voyage"]) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "kind" "period" "terminal"; }
@@ -250,8 +295,7 @@
 }
 @media (max-width: 420px) {
   .management-card { padding: 16px; }
-  .management-tabs { gap: 3px; }
-  .management-tabs button { padding: 9px 12px; }
+  .management .management-tabs { gap: 3px; }
   .management-heading { flex-wrap: wrap; }
   .management-metrics { gap: 10px; }
   .management-metrics article { padding: 14px; }
@@ -265,4 +309,47 @@
 @media (pointer: coarse) {
   .management .button, .management-tabs button, .management-row-actions .button { min-height: 44px; }
   .management-scope label { min-height: 44px; }
+}
+
+/* Separate operational actions from report tabs. Wrap complete labels on narrow screens. */
+.management > [role="tabpanel"][hidden] { display: none; }
+.management > [role="tabpanel"] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; }
+.management .plans-section .plan-filter-panel[data-approval] .plan-list-secondary-filters { grid-template-columns: minmax(0, 1fr); }
+.management .plan-completion { display: grid; gap: 6px; font-weight: 600; color: var(--primary-color); }
+.management .plan-completion progress { width: 85px; max-width: 100%; height: 6px; accent-color: var(--primary-color); }
+.management .management-stack > .throughput-progress { margin-block: 0; }
+@media (max-width: 920px) {
+  .management .management-tabs { width: 100%; }
+  .management .management-tabs button { flex: 1 1 auto; padding-inline: 9px; font-size: 13px; }
+}
+@media (max-width: 740px) {
+  .management .management-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .management .management-tabs button { gap: 5px; padding: 8px 6px; min-height: 44px; }
+  .management .management-tabs[data-count="5"] button:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .management .management-tabs button svg { display: none; }
+}
+
+/* Keep names, permissions, terminal scope and account actions visible together on phones. */
+.users-section { container: users / inline-size; }
+.user-cell-label { display: none; }
+@container users (max-width: 700px) {
+  .management .users-table { border: 0; overflow: visible; }
+  .management .users-table table { display: block; min-width: 0; }
+  .users-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .users-table tbody { display: grid; gap: 14px; }
+  .management .users-table tbody tr {
+    display: grid;
+    gap: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 14px;
+    background: var(--surface);
+  }
+  .management .users-table tbody :is(th, td) { display: block; min-width: 0; text-align: left; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .management .users-table tbody th { padding-bottom: 10px; border-bottom: 1px solid var(--border-color); }
+  .users-table .management-row-actions { max-width: none; }
+  .users-table .management-row-actions .button { flex: 1 1 auto; justify-content: center; white-space: normal; min-height: 44px; }
+  .user-cell-label { display: block; color: var(--text-muted); font-size: 12px; margin-bottom: 3px; }
 }

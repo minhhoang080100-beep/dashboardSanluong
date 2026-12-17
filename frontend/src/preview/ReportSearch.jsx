@@ -3,7 +3,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import './report-search.css';
 
 const sections = [
-  ['overview', 'Tổng quan sản lượng'],
+  ['overview', 'Tổng quan điều hành'],
+  ['cargo', 'Mặt hàng và hướng hàng'],
   ['production', 'Phân tích sản lượng'],
   ['voyages', 'Chuyến tàu'],
   ['customers', 'Khách hàng'],
@@ -14,26 +15,21 @@ function normalize(text) {
   return text.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
 }
 
-// Index only the report sections and names currently rendered for the user.
-function findMatches(value) {
-  const main = document.getElementById('main-content');
-  if (!main) return [];
+function findMatches(value, report) {
   const query = normalize(value);
-  const items = sections.filter(([id, label]) => main.querySelector(`#${id}`) && normalize(label).includes(query))
+  const items = sections.filter(([, label]) => normalize(label).includes(query))
     .map(([id, label]) => ({ id, label }));
-  if (query) {
-    for (const node of main.querySelectorAll('.cargo-name .inspect-label, #customers .inspect-label')) {
-      const label = node.innerText;
-      if (!normalize(label).includes(query) || !node.getClientRects().length) continue;
-      const terminal = node.parentElement.querySelector('.customer-terminal')?.innerText;
-      items.push({ node, label, group: node.closest('.cargo-name') ? 'Nhóm hàng' : terminal || 'Khách hàng' });
+  if (query && report) {
+    for (const item of report.items) {
+      if (!normalize(item.label).includes(query)) continue;
+      items.push({ ...item, reportId: report.reportId });
       if (items.length >= 8) break;
     }
   }
   return items;
 }
 
-export default function ReportSearch() {
+export default function ReportSearch({ searchRef }) {
   const input = useRef(null);
   const listId = useId();
   const [query, setQuery] = useState('');
@@ -42,7 +38,7 @@ export default function ReportSearch() {
   const active = items?.[index];
   const search = (value) => {
     setQuery(value);
-    setItems(findMatches(value));
+    setItems(findMatches(value, searchRef.current));
     setIndex(0);
   };
   useEffect(() => {
@@ -56,17 +52,27 @@ export default function ReportSearch() {
     return () => document.removeEventListener('keydown', shortcut);
   }, []);
 
-  function select({ id, node }) {
+  function select({ id, label, reportId, selection }) {
     const main = document.getElementById('main-content');
-    const target = node || document.getElementById(id);
-    if (!main?.contains(target)) return search(query);
+    const target = id && document.getElementById(id);
+    const report = searchRef.current;
+    if (selection && report?.reportId !== reportId) return search(query);
     setQuery('');
     input.current.blur();
-    if (id) window.location.hash = id;
+    if (selection) {
+      report.open({ selection, label, trigger: input.current });
+      return;
+    }
+    if (id && window.location.hash !== '#'+id) {
+      window.location.hash = id;
+      main.focus({preventScroll:true});
+      return;
+    }
+    if (!target) {main.scrollTop=0;return;}
     if (id === 'data-quality') target.open = true;
     if (id === 'overview') main.scrollTop = 0;
-    else target.scrollIntoView({ block: node ? 'center' : 'start' });
-    (node || target.querySelector('summary') || main).focus({ preventScroll: true });
+    else target.scrollIntoView({ block: 'start' });
+    (target.querySelector('summary') || main).focus({ preventScroll: true });
   }
 
   function navigate(event) {

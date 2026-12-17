@@ -1,0 +1,22 @@
+.biz-invoices .inv-search { justify-content: flex-start; align-items: end; gap: 12px; margin: 15px 0 8px; }
+.biz-invoices .inv-search label { display: grid; gap: 6px; min-width: 0; }
+.biz-root .inv-search input, .biz-root .inv-search select {
+  min-width: 0; width: 100%; margin: 0; min-height: 44px; padding: 9px 12px;
+  color: var(--text-main); background: var(--surface-muted); font: inherit;
+  border-radius: 11px; border: 1px solid var(--border-color);
+  box-shadow: var(--soft-inset,none);
+}
+.biz-root .inv-search button, .biz-root .inv-pagination button { min-height: 44px; min-width: 44px; }
+.biz-invoices .inv-help, .biz-invoices .biz-error { margin-top: 8px; font-size: 13px; line-height: 1.5; }
+.biz-invoices .inv-help, .biz-invoices small { color: var(--text-muted); }
+.biz-invoices small { display: block; margin-top: 3px; line-height: 1.45; font-size: 12px; font-weight: 450; }
+.biz-invoices .inv-flag { color: #80500d; }
+.biz-invoices .inv-pagination span { margin-right: auto; }
+.biz-invoices th[scope="row"] { overflow-wrap: anywhere; }
+@media (max-width: 690px) {
+  .biz-invoices .inv-search > * { width: 100%; }
+  .biz-invoices .biz-scroll .biz-text small { flex-basis: 100%; text-align: right; }
+}
+@media print {
+  .biz-root .biz-invoices { display: none; }
+}

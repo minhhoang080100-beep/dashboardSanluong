@@ -1,10 +1,11 @@
-import { BarChart3, Braces, BriefcaseBusiness, ClipboardList, LayoutGrid, Settings, Ship, Users } from 'lucide-react';
+import { BarChart3, Braces, BriefcaseBusiness, ClipboardList, LayoutGrid, Settings } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Dashboard from './components/Dashboard';
 import Auth from './components/Auth';
 import SidebarAccount from './components/SidebarAccount';
 import portLogo from './assets/nghetinh-port-logo.png';
-import { permittedHash } from './app-navigation';
+import { permittedHash, primaryRoute } from './app-navigation';
+import { savedThrough } from './preview/preview-mode';
 import './App.css';
 
 const ApiInspector = lazy(() => import('./components/ApiInspector'));
@@ -15,10 +16,7 @@ const plans = { href: '#management', label: 'Kế hoạch', icon: ClipboardList 
 const headerSections = [{ href: '#overview', label: 'Báo cáo sản lượng', icon: BarChart3 }, plans];
 const sidebarSections = [
   { href: '#overview', label: 'Tổng quan', icon: LayoutGrid },
-  { href: '#production', label: 'Phân tích sản lượng', icon: BarChart3 },
-  { href: '#voyages', label: 'Chuyến tàu', icon: Ship },
-  { href: '#customers', label: 'Khách hàng', icon: Users },
-  plans,
+  { href: '#production', label: 'Khai thác', icon: BarChart3 },
 ];
 const systemSections = [
   { href: '#api-inspector', label: 'Kiểm tra API', icon: Braces },
@@ -30,8 +28,15 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
   const shell = useRef(null);
   const header = useRef(null);
   const main = useRef(null);
+  const searchRef = useRef(null);
   const [reportPanel, setReportPanel] = useState(null);
   const [hash, setHash] = useState(() => permittedHash(window.location.hash, user));
+  const [businessSelection, setBusinessSelection] = useState(null);
+  function openBusiness(selection) {
+    if (planBusy || permittedHash('#business', user) !== '#business') return;
+    setBusinessSelection(selection);
+    window.location.hash = '#business';
+  }
   const [planBusy, setPlanBusy] = useState(false);
   const [tooltipsHidden, setTooltipsHidden] = useState(false);
   const activeView = hash === '#management' ? 'management' : hash === '#admin' ? 'admin'
@@ -39,8 +44,11 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
   const tools = systemSections.filter(({ href }) => permittedHash(href, user) === href);
   const sections = [...(sidebar ? sidebarSections : headerSections)];
   if (permittedHash('#business', user) === '#business') sections.push(businessSection);
-  if (!sidebar) sections.push(...tools);
-  const currentHref = activeView === 'reports' && (!sidebar || hash === '#data-quality') ? '#overview' : hash;
+  if (sidebar) {
+    sections.push(plans);
+    if (tools.length) sections.push({ href: '#admin', label: 'Hệ thống', icon: Settings });
+  } else sections.push(...tools);
+  const currentHref = sidebar ? primaryRoute(hash) : activeView === 'reports' ? '#overview' : hash;
   useEffect(() => {
     const element = header.current;
     if (!element) return;
@@ -56,6 +64,7 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
       if (planBusy) { window.history.replaceState(null, '', hash); return; }
       const next = permittedHash(window.location.hash, user);
       if (window.location.hash && window.location.hash !== next) window.history.replaceState(null, '', next);
+      if (next !== '#business') setBusinessSelection(null);
       setHash(next);
     };
     handleHash();
@@ -72,10 +81,10 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
     (Workspace ? main.current : window)?.scrollTo({ top: 0, behavior: 'instant' });
   }, [Workspace]);
   useEffect(() => {
-    if (!['#overview', '#management', '#admin', '#api-inspector', '#business'].includes(hash)) return;
+    if (!sidebar && !['#overview', '#management', '#admin', '#api-inspector', '#business'].includes(hash)) return;
     const frame = requestAnimationFrame(scrollToTop);
     return () => cancelAnimationFrame(frame);
-  }, [hash, scrollToTop]);
+  }, [hash, scrollToTop, sidebar]);
 
   function navigate(event) {
     if (planBusy) { event.preventDefault(); return; }
@@ -83,20 +92,27 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
     if (window.location.hash !== href || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     // A repeated click does not fire hashchange, even after scrolling away.
     event.preventDefault();
-    if (activeView === 'reports' && href !== '#overview') {
+    if (!sidebar && activeView === 'reports' && href !== '#overview') {
       document.getElementById(href.slice(1))?.scrollIntoView({ block: 'start' });
     } else scrollToTop();
   }
 
   const content = (
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
+      {savedThrough && <div className="saved-source" role="note">Bản thử · SmartTOS đến {savedThrough.split('-').reverse().join('/')} (chưa chốt) · Bravo dùng bản lưu</div>}
+      {sidebar && tools.length > 1 && currentHref === '#admin' &&
+        <nav className="section-switch system-switch" aria-label="Hệ thống">
+          {tools.slice().reverse().map(({ href, icon: Icon, label }) =>
+            <a href={href} key={href} aria-disabled={planBusy || undefined} onClick={navigate}
+              aria-current={hash === href ? 'page' : undefined}><Icon size={16} aria-hidden="true" />{label}</a>)}
+        </nav>}
       {activeView === 'business'
         ? <Suspense fallback={<div className="view-loading" role="status">Đang tải báo cáo Kinh doanh…</div>}>
-          <Business user={user} onBusy={setPlanBusy} />
+          <Business user={user} onBusy={setPlanBusy} initialSelection={businessSelection} />
         </Suspense>
         : activeView === 'api-inspector'
         ? <Suspense fallback={<div className="view-loading" role="status">Đang tải mục kiểm tra API…</div>}><ApiInspector /></Suspense>
-        : <Dashboard user={user} activeView={activeView} anchor={hash} onPlanBusyChange={setPlanBusy} compactLayout={sidebar} reportPanel={reportPanel} />}
+        : <Dashboard user={user} activeView={activeView} anchor={hash} onPlanBusyChange={setPlanBusy} compactLayout={sidebar} reportPanel={reportPanel} searchRef={searchRef} onBusiness={openBusiness} />}
     </main>
   );
   return (
@@ -124,8 +140,8 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
         </div>
       </header>
       {sidebar && <SidebarAccount user={user} logout={logout} changePassword={changePassword} busy={planBusy}
-        tools={tools} currentHref={currentHref} onNavigate={navigate} />}
-      {Workspace ? <Workspace activeView={activeView} panelRef={setReportPanel}>{content}</Workspace> : content}
+        tools={tools} currentHref={hash} onNavigate={navigate} />}
+      {Workspace ? <Workspace activeView={activeView} panelRef={setReportPanel} searchRef={searchRef}>{content}</Workspace> : content}
     </div>
   );
 }

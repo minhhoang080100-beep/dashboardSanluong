@@ -203,6 +203,14 @@ def verify_filters_and_milestones(browser, url, output):
     for width in (390, 768):
         page.set_viewport_size({'width': width, 'height': 1000})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if width == 390:
+            toggle = workspace.locator('.plan-filter-toggle')
+            expect(toggle).to_have_attribute('aria-expanded', 'false')
+            expect(status).to_be_hidden()
+            toggle.click()
+            expect(status).to_be_visible()
+            toggle.click()
+            expect(status).to_be_hidden()
         workspace.locator('.plans-table tbody tr').first.screenshot(path=str(output / f'browser-governance-plan-row-{width}.png'))
     page.set_viewport_size({'width': 1440, 'height': 1000})
     workspace.locator('.plan-filter-panel').screenshot(path=str(output / 'browser-governance-plan-filters-desktop.png'))
@@ -219,14 +227,25 @@ def verify_approval_permissions(browser, url):
         expect(workspace.get_by_text('28 phiên bản kế hoạch', exact=True)).to_be_visible()
         for label in ('Tạo kế hoạch', 'Nhập Excel', 'Sửa nháp', 'Tạo phiên bản mới'):
             expect(workspace.get_by_role('button', name=label, exact=True)).to_have_count(0)
+        queue = workspace.get_by_role('tab', name='Phê duyệt', exact=True)
         if permissions:
             row = workspace.get_by_role('row').filter(has_text='VB-PAGE-03')
             expect(row.get_by_role('button', name='Xóa', exact=True)).to_have_count(0)
             expect(workspace.get_by_role('row').filter(has_text='VB-CURRENT').get_by_role('button', name='Xóa', exact=True)).to_be_visible()
+            state['plans'][3]['created_by'] = auth['user']['id']
+            queue.click()
+            expect(workspace.get_by_text('26 bản nháp', exact=True)).to_be_visible()
+            assert latest_plan_get(state)['query']['status'] == 'draft'
+            expect(workspace.get_by_role('row').filter(has_text='VB-CURRENT')).to_have_count(0)
+            expect(workspace.get_by_role('row').filter(has_text='VB-PAGE-04').get_by_role('button', name='Duyệt', exact=True)).to_be_disabled()
+            expect(workspace.get_by_role('button', name='Xóa', exact=True)).to_have_count(0)
             row.get_by_role('button', name='Duyệt', exact=True).click()
+            expect(workspace.get_by_text('25 bản nháp', exact=True)).to_be_visible()
+            expect(row).to_have_count(0)
             expect(workspace.get_by_text('Đã duyệt kế hoạch.', exact=True)).to_be_visible()
             assert plan_mutations(state)[-1]['path'] == '/plans/3/approve'
         else:
+            expect(queue).to_have_count(0)
             expect(workspace.get_by_role('button', name='Duyệt', exact=True)).to_have_count(0)
             expect(workspace.get_by_role('button', name='Xóa', exact=True)).to_have_count(0)
         assert not auth['unexpected'] and not state['errors'], (auth['unexpected'], state['errors'])
@@ -250,6 +269,11 @@ def verify_pace_and_backup(browser, url, output):
     pace.screenshot(path=str(output / 'browser-governance-pace-mobile.png'))
     page.set_viewport_size({'width': 1440, 'height': 1000})
     workspace = open_workspace(page, 'admin')
+    users = workspace.get_by_role('region', name='Bảng tài khoản nội bộ')
+    expect(users).to_be_visible()
+    page.set_viewport_size({'width': 390, 'height': 900})
+    assert users.evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.set_viewport_size({'width': 1440, 'height': 1000})
     workspace.locator('summary').filter(has_text='Tạo tài khoản').click()
     user_form = workspace.locator('details.management-editor[open]')
     expect(user_form.get_by_label('Nhập và sửa kế hoạch', exact=True)).to_be_disabled()
@@ -267,7 +291,8 @@ def verify_pace_and_backup(browser, url, output):
     user_form.get_by_role('button', name='Tạo tài khoản', exact=True).click()
     expect(workspace.get_by_text('Đã tạo tài khoản.', exact=True)).to_be_visible()
     assert not any(call['path'] == '/admin/events' for call in state['calls'])
-    workspace.get_by_text('Nhật ký quản trị tài khoản', exact=True).click()
+    workspace.get_by_role('tab', name='Nhật ký', exact=True).click()
+    expect(workspace.get_by_text('Nhật ký quản trị tài khoản', exact=True)).to_be_visible()
     audit = workspace.locator('.admin-audit')
     expect(audit.get_by_text('1 sự kiện', exact=True)).to_be_visible()
     events_before = len([call for call in state['calls'] if call['path'] == '/admin/events'])
@@ -280,7 +305,7 @@ def verify_pace_and_backup(browser, url, output):
         audit.get_by_role('button', name='Áp dụng', exact=True).click()
     latest = next(call for call in reversed(state['calls']) if call['path'] == '/admin/events')
     assert latest['query']['action'] == 'user_updated' and latest['query']['user_id'] == '9001'
-    workspace.get_by_role('tab', name='Vận hành', exact=True).click()
+    workspace.get_by_role('tab', name='Sao lưu', exact=True).click()
     backup = workspace.get_by_role('region', name='Sao lưu dữ liệu', exact=True)
     expect(backup.get_by_text('Đã quá 36 giờ chưa có bản sao được xác minh.', exact=True)).to_be_visible()
     expect(backup.get_by_text('Đã kiểm tra', exact=True)).to_be_visible()

@@ -124,12 +124,13 @@ def main():
         page.screenshot(path=str(output / "browser-navigation-reports.png"), full_page=True)
         go_view(page, "management")
         expect(page.locator("#management-content")).to_be_visible()
-        expect(page.locator("#management-content").get_by_role("tab")).to_have_count(3)
+        expect(page.locator("#management-content").get_by_role("tab")).to_have_text([
+            "Quản lý kế hoạch", "Phê duyệt", "Tiến độ", "Đối soát", "Báo cáo đã chốt"])
         expect(page.locator(".kpi-card").first).to_be_hidden()
         expect(page.get_by_role("heading", name="Kế hoạch", level=1, exact=True)).to_be_visible()
         expect(page.locator("#management-content")).to_have_attribute("aria-label", "Kế hoạch")
         expect(page.locator(".filter-panel, .report-toolbar, .production-scope-selector")).to_have_count(0)
-        expect(page.locator(".throughput-progress, .management-secondary-progress")).to_have_count(0)
+        expect(page.locator(".throughput-progress, .plan-completion")).to_have_count(0)
         expect(page.get_by_text("Chưa có kế hoạch trong kỳ và phạm vi đã chọn.", exact=True)).to_be_visible()
         assert state["requests"].count(progress_path) == progress_reads
         monthly_path = f"/reports/{selected['report_id']}/plan-progress"
@@ -141,20 +142,21 @@ def main():
         expect(page.get_by_label("Từ ngày", exact=True)).to_have_value("2026-08-01")
         expect(page.get_by_label("Đến ngày", exact=True)).to_have_value("2026-08-31")
         expect(page.get_by_label("Phạm vi xí nghiệp")).to_have_value("ben_thuy")
-        assert monthly_path not in state["requests"], "secondary monthly comparison should load only when opened"
-        monthly = page.locator("#management-content .management-secondary-progress")
+        assert monthly_path not in state["requests"], "monthly progress should load only on its own tab"
         with page.expect_response(lambda response: urlparse(response.url).path.removeprefix("/api") == monthly_path):
-            monthly.locator("summary").click()
-        expect(monthly.get_by_role("heading", name="Thực hiện so với kế hoạch tháng", exact=True)).to_be_visible()
+            page.locator("#management-content").get_by_role("tab", name="Tiến độ", exact=True).click()
+        expect(page.get_by_role("heading", name="Thực hiện so với kế hoạch tháng", exact=True)).to_be_visible()
+        expect(page.locator(".throughput-progress")).to_contain_text("Chưa có kế hoạch được duyệt")
+        expect(page.get_by_label("Phạm vi xí nghiệp")).to_have_value("ben_thuy")
         assert monthly_path in state["requests"]
-        monthly.locator("summary").click()
         assert len(state["reports"]) == report_count
-        page.locator("#management-content").get_by_role("tab", name="Kế hoạch", exact=True).click()
+        page.locator("#management-content").get_by_role("tab", name="Quản lý kế hoạch", exact=True).click()
         expect(page.locator(".filter-panel, .report-toolbar, .production-scope-selector")).to_have_count(0)
-        expect(page.locator(".throughput-progress, .management-secondary-progress")).to_have_count(0)
+        expect(page.locator(".throughput-progress, .plan-completion")).to_have_count(0)
         page.screenshot(path=str(output / "browser-navigation-management.png"), full_page=True)
         go_view(page, "admin")
-        expect(page.locator("#admin-content").get_by_role("tab")).to_have_count(2)
+        expect(page.locator("#admin-content").get_by_role("tab")).to_have_text([
+            "Tài khoản và phân quyền", "Nhật ký", "Vận hành", "Sao lưu"])
         expect(page.locator("#management-content")).to_be_hidden()
         expect(page.locator(".filter-panel")).to_be_hidden()
         assert len(state["reports"]) == report_count
@@ -202,7 +204,7 @@ def main():
         direct.goto(f"{args.url.rstrip('/')}#management")
         active_view(direct, "management")
         workspace = direct.get_by_role("region", name="Kế hoạch", exact=True)
-        expect(workspace.get_by_role("tab", name="Kế hoạch", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(workspace.get_by_role("tab", name="Quản lý kế hoạch", exact=True)).to_have_attribute("aria-selected", "true")
         expect(workspace.get_by_role("heading", name="Danh sách kế hoạch", exact=True)).to_be_visible()
         expect(workspace.locator("details.management-editor").first).to_be_hidden()
         expect(workspace.get_by_text("Chưa có kế hoạch trong kỳ và phạm vi đã chọn.", exact=True)).to_be_visible()
@@ -212,7 +214,7 @@ def main():
         assert PLAN_PERIOD_QUERY_KEYS.isdisjoint(initial_plan_query)
         assert initial_plan_query["terminal"] == ["all"] and initial_plan_query["page_size"] == ["25"]
         expect(direct.locator(".filter-panel, .report-toolbar, .production-scope-selector")).to_have_count(0)
-        expect(direct.locator(".throughput-progress, .management-secondary-progress")).to_have_count(0)
+        expect(direct.locator(".throughput-progress, .plan-completion")).to_have_count(0)
         workspace.get_by_role("combobox", name="Danh sách kế hoạch", exact=True).select_option("year")
         with direct.expect_response(lambda response: urlparse(response.url).path.removeprefix("/api") == "/plans"
                                     and parse_qs(urlparse(response.url).query).get("year") == ["2025"]):
@@ -243,12 +245,12 @@ def main():
         first_report = direct_state["reports"][0]["report_id"]
         with direct.expect_response(lambda response: urlparse(response.url).path.removeprefix("/api") == f"/reports/{first_report}/operations"):
             workspace.get_by_role("tab", name="Đối soát", exact=True).click()
-        expect(workspace.locator(".management-secondary-progress")).to_be_visible()
+        expect(workspace.get_by_role("tab", name="Đối soát", exact=True)).to_have_attribute("aria-selected", "true")
         assert len(direct_state["reports"]) == 1
         assert not any(path.endswith("/plan-progress") for path in direct_state["requests"])
-        workspace.get_by_role("tab", name="Kế hoạch", exact=True).click()
+        workspace.get_by_role("tab", name="Quản lý kế hoạch", exact=True).click()
         expect(direct.locator(".filter-panel, .report-toolbar, .production-scope-selector")).to_have_count(0)
-        expect(direct.locator(".throughput-progress, .management-secondary-progress")).to_have_count(0)
+        expect(direct.locator(".throughput-progress, .plan-completion")).to_have_count(0)
         assert len(direct_state["reports"]) == 1
         assert direct_auth["unexpected"] == [], direct_auth["unexpected"]
         direct.close()
@@ -272,7 +274,7 @@ def main():
             expect(scoped_page.locator(".api-inspector")).to_have_count(0)
             assert not any(path.startswith('/admin/corporate-api/') for path in scoped_state["requests"])
             go_view(scoped_page, "management")
-            expect(scoped_page.locator("#management-content").get_by_role("tab")).to_have_count(3)
+            expect(scoped_page.locator("#management-content").get_by_role("tab")).to_have_count(4 if role == "viewer" else 5)
             assert scoped_auth["unexpected"] == [], scoped_auth["unexpected"]
             scoped_page.close()
         checks.append("viewers and managers cannot enter admin; viewers, managers and single-terminal admins cannot enter API inspection or trigger its APIs through direct URLs or hash changes")

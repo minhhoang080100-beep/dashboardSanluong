@@ -12,6 +12,7 @@ import './soft-ui-report.css';
 import './soft-tools.css';
 import './soft-select.css';
 import './soft-dock.css';
+import './executive.css';
 
 export function SoftDashboard() {
   return (
