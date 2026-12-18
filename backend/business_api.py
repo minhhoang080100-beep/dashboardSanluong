@@ -1,4 +1,6 @@
 """Internal, authenticated views of the business office report."""
+from hashlib import sha256
+from threading import BoundedSemaphore
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Response
@@ -7,23 +9,36 @@ from pydantic import Field
 if __package__:
     from . import business_adjustments as adjustments
     from .business_data import load_report, report_digest
-    from .business_refresh import dashboard_report, refresh_if_due
+    from .business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
+    from .bravo.invoices import matching_lines
     from .business_export import export_report
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
 else:
     import business_adjustments as adjustments
     from business_data import load_report, report_digest
-    from business_refresh import dashboard_report, refresh_if_due
+    from business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
+    from bravo.invoices import matching_lines
     from business_export import export_report
     from control_store import ControlError, require_admin, require_scope
     from control_api import InputModel, business_reader, get_store, require_user
 
 router = APIRouter(prefix="/api/business", tags=["Kinh doanh"])
+_lookup_slot = BoundedSemaphore(1)
+_PAGE_SIZE = 20
 
 
 class ReportInput(InputModel):
     report_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class InvoiceSearch(ReportInput):
+    month: int = Field(default=0, strict=True, ge=0, le=12)
+    mode: Literal["posted", "issued"] = "posted"
+    number: str = Field(default="", max_length=50, pattern=r"^[A-Za-z0-9._/-]*$")
+    classification: Literal["all", "unknown", "direct", "inferred", "alias", "service"] = "all"
+    page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
+    revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class Proposal(ReportInput):
@@ -90,7 +105,51 @@ def business_report(user=Depends(_reader), store=Depends(get_store)):
     changes = ([dict(item, report_id=key) for item in adjustments.list_adjustments(store, user, scope)] if manage
                else [dict(item, status="approved") for item in adjustments.approved_amounts(store, scope)])
     return {"report": report, "can_manage": manage, "adjustments": changes,
+            "can_lookup_invoices": manage and can_lookup_invoices(report),
             "refresh_status": refresh_status}
+
+
+def _invoice_page(body, rows):
+    # Pin both the search and every displayed field, including other pages.
+    # A changed invoice number need not change the monthly aggregate. Each
+    # digest has a fixed length and only one page of details is retained.
+    filters = body.model_dump(exclude={"revision", "page"})
+    digest = sha256(report_digest(filters).encode("ascii"))
+    start = (body.page - 1) * _PAGE_SIZE
+    page = []
+    total = 0
+    for line in matching_lines(rows, mode=body.mode, number=body.number, classification=body.classification):
+        digest.update(report_digest(line).encode("ascii"))
+        if start <= total < start + _PAGE_SIZE:
+            page.append(line)
+        total += 1
+    revision = digest.hexdigest()
+    if body.revision and revision != body.revision:
+        raise ControlError(409, "INVOICE_DETAILS_CHANGED", "Chi tiết đã thay đổi. Vui lòng tra cứu lại.")
+    return dict(report_id=body.report_id, revision=revision, page=body.page,
+                pages=(total + _PAGE_SIZE - 1) // _PAGE_SIZE, total=total, lines=page)
+
+
+@router.post("/invoices/search")
+def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manager)):
+    """Use a request body so invoice numbers never appear in URLs or access logs."""
+    response.headers["Cache-Control"] = "no-store"
+    if body.page > 1 and not body.revision:
+        raise ControlError(422, "INVOICE_REVISION_REQUIRED", "Hãy tra cứu từ trang đầu.")
+    if not _lookup_slot.acquire(blocking=False):
+        raise ControlError(429, "INVOICE_LOOKUP_BUSY", "Đang tra cứu Bravo. Vui lòng thử lại sau ít giây.")
+    try:
+        report = _current(body.report_id)
+        result = _invoice_page(body, read_invoice_period(report, body.month))
+        _current(body.report_id)
+        return result
+    except ControlError:
+        raise
+    except Exception:
+        raise ControlError(503, "INVOICE_LOOKUP_UNAVAILABLE",
+                           "Chưa đọc được chi tiết từ Bravo. Bạn vẫn có thể xem số tổng hợp.") from None
+    finally:
+        _lookup_slot.release()
 
 
 @router.get("/export")

@@ -72,15 +72,47 @@ def _existing():
         raise
 
 
-def _read_year(now):
-    rows = read_sales(now.year, now.month, first_month=1, unattended=True,
-                      trust_certificate=os.getenv("BRAVO_TRUST_CERTIFICATE") == "1",
-                      timeout_seconds=18)
-    months = pending_months(rows, now.year, 1, now.month)
+def _aggregate_sales(rows, year, first, last, as_of):
+    months = pending_months(rows, year, first, last)
     if not months:
         return None
     reconcile(rows, None, {"months": months})
-    return _aggregate(now.year, now.strftime(TIME_FORMAT), months, CATEGORIES)
+    return _aggregate(year, as_of, months, CATEGORIES)
+
+
+def _trust_bravo_certificate():
+    # Require both the temporary opt-in and the Railway deployment markers.
+    return os.getenv("BRAVO_TRUST_CERTIFICATE") == "1" and all(
+        os.getenv(key, "").strip() for key in ("RAILWAY_SERVICE_ID", "RAILWAY_DEPLOYMENT_ID"))
+
+
+def _read_year(now):
+    rows = read_sales(now.year, now.month, first_month=1, unattended=True,
+                      trust_certificate=_trust_bravo_certificate(),
+                      timeout_seconds=18)
+    return _aggregate_sales(rows, now.year, 1, now.month, now.strftime(TIME_FORMAT))
+
+
+def can_lookup_invoices(report):
+    return _current_format(report) and all(
+        os.getenv(key, "").strip() for key in ("BRAVO_SERVER", "BRAVO_USER", "BRAVO_PASSWORD"))
+
+
+def read_invoice_period(report, month):
+    """Verify the requested period against the exact report without writing a new snapshot."""
+    selected = [m for m in report["months"] if not month or m["month"] == month]
+    if not selected:
+        raise ControlError(422, "BUSINESS_INVALID_PERIOD", "Chưa có số liệu tháng đã chọn.")
+    if not can_lookup_invoices(report):
+        raise ControlError(503, "INVOICE_LOOKUP_DISABLED", "Tra cứu từng dòng cần kết nối trực tiếp với Bravo.")
+    first, last = selected[0]["month"], selected[-1]["month"]
+    rows = read_sales(report["year"], last, first_month=first, unattended=True,
+                      trust_certificate=_trust_bravo_certificate(), timeout_seconds=18)
+    current = _aggregate_sales(rows, report["year"], first, last, report["asOf"])
+    if not current or current["labels"] != report["labels"] or current["months"] != selected:
+        raise ControlError(409, "BUSINESS_REPORT_CHANGED",
+                           "Số tổng hợp và chi tiết Bravo chưa khớp. Vui lòng cập nhật báo cáo.")
+    return rows
 
 
 def _candidate(base, now):

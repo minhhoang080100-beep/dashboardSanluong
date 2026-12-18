@@ -33,10 +33,18 @@ python -m scripts.bravo_revenue.refresh --year 2026
 - **Điều chỉnh** áp dụng cho chứng từ đã hạch toán, không ghi vào Bravo. Người tạo được hủy đề nghị còn chờ, quản trị viên thứ hai duyệt hoặc từ chối. Các đề nghị gắn với tháng và cơ sở số liệu hạch toán tháng đó. Thay đổi ở tháng khác không làm mất hiệu lực. Khi tổng tiền theo khoản mục, số lượng chứng từ hoặc số dòng trong tháng thay đổi, cần rà soát lại. Lịch sử phiên bản cũ vẫn được giữ trong SQLite.
 - Quản trị viên cần đủ quyền ở cả hai xí nghiệp. Để cấp quyền chỉ đọc cho người xem hoặc quản lý có đủ hai xí nghiệp, đặt `DASHBOARD_BUSINESS_READER_IDS` thành danh sách ID nội bộ cách nhau bằng dấu phẩy. Kiểm tra ID khi chuyển cơ sở dữ liệu quản trị.
 
+### Tra cứu hóa đơn chưa xác định mặt hàng
+
+Quản trị viên có quyền ở cả hai xí nghiệp chọn tháng và mở bảng chưa xác định mặt hàng, sau đó bấm **Tra cứu … dòng hóa đơn**. Để trống số hóa đơn khi cần xem cả các dòng thiếu số. Số chứng từ không thay thế số hóa đơn điện tử. Bảng chi tiết lấy xí nghiệp theo tài khoản của từng dòng, kể cả khi một chứng từ có nhiều xí nghiệp.
+
+Mỗi trang đọc lại kỳ đã chọn từ Bravo, tối đa 20 dòng hiển thị. Nếu số tổng hợp thay đổi, tải lại báo cáo. Nếu chi tiết hoặc bộ lọc thay đổi khi chuyển trang, tra cứu lại từ trang đầu. Khi nguồn tạm ngắt, vẫn có thể xem bản tổng hợp gần nhất. Backend không lưu nội dung tra cứu vào tệp tổng hợp.
+
+Mã hàng gốc được ưu tiên. Mục **Suy ra từ mô tả hoặc dịch vụ** tách các dòng nhận diện theo mẫu diễn giải và danh mục Bravo. Ví dụ, cụm “bằng dây sling” trong dịch vụ bốc xếp tàu về kho hoặc xe mô tả dụng cụ khi trùng đúng mẫu dịch vụ. Nếu có xung đột mã hàng, nhiều loại hàng hoặc diễn giải điều chỉnh, giữ nguyên phần chưa rõ. Excel chỉ dùng đối chiếu ngoại tuyến. Không gán mã hàng theo số tiền, tên tàu hay tên khách hàng.
+
 ## Cấu hình đọc Bravo trên backend
 
 1. Đặt `DASHBOARD_BUSINESS_FILE` ở thư mục riêng có quyền ghi, ví dụ `/data/business-report.json` trên Railway. Mặc định tệp nằm cạnh cơ sở dữ liệu quản trị. Không cần nạp tệp Excel hoặc JSON ban đầu.
-2. Dùng biến bí mật của backend `BRAVO_SERVER`, `BRAVO_USER`, `BRAVO_PASSWORD` và tài khoản chỉ đọc. Bật xác minh chứng chỉ bằng `BRAVO_TRUST_CERTIFICATE=0`. Giá trị 1 vẫn mã hóa nhưng bỏ kiểm tra danh tính máy chủ, chỉ dùng tạm khi đã được cho phép.
+2. Dùng biến bí mật của backend `BRAVO_SERVER`, `BRAVO_USER`, `BRAVO_PASSWORD` và tài khoản chỉ đọc. Mặc định backend xác minh chứng chỉ. Ngoại lệ tạm thời `BRAVO_TRUST_CERTIFICATE=1` chỉ có hiệu lực khi có cả `RAILWAY_SERVICE_ID` và `RAILWAY_DEPLOYMENT_ID`. Khi đó kết nối vẫn mã hóa nhưng bỏ kiểm tra danh tính máy chủ. Tắt ngoại lệ sau khi cấu hình chứng chỉ tin cậy.
 3. Đặt `DASHBOARD_BRAVO_REFRESH_MINUTES=30`. Cho phép 5–1.440 phút. Để trống hoặc bằng 0 để tắt truy vấn tự động. Đây là thời gian tối thiểu giữa hai lần cập nhật khi người được cấp quyền mở hoặc tải lại báo cáo. Không có tác vụ chạy nền.
 4. Mỗi lần đến hạn, đọc lại toàn bộ năm. Nếu số chứng từ hoặc số dòng giảm, đọc thêm lần nữa và yêu cầu hai kết quả trùng nhau. Khi thiếu tháng đã có dữ liệu, sai tổng, mất kết nối hay lỗi ghi, giữ bản trước và thông báo trên giao diện. Nếu chưa có bản nào và truy vấn thất bại, API trả 503.
 5. Bản cũ được lưu riêng trước lần chuyển đổi đầu tiên và khi đổi năm. Khi sang năm, hệ thống tự thử lấy kỳ mới, vẫn hiển thị năm trước cùng cảnh báo nếu chưa có chứng từ. Khi đọc bản cũ chỉ phần tổng hợp Bravo được gửi đến trình duyệt, các tháng gộp thành một danh sách. Sao lưu và giới hạn quyền tiếp cận thư mục chứa các tệp này.

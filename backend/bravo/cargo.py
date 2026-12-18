@@ -10,7 +10,8 @@ SERVICE_GROUP = "Dịch vụ không gắn mặt hàng"
 # Only these fields leave the source reader. In particular, discard descriptions.
 _FIELDS = ("doc copies booked invoice_status gross_weight invoice_number matching_reference "
            "gross subtotal vat line account category amount tax service service_name canteen uom qty").split()
-SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source"])
+SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source", "cargo_issue"],
+                       defaults=(None,))
 
 # Require the current target ID, code and name to agree before using an alternative source.
 TARGETS = {
@@ -60,7 +61,18 @@ CONTAINER_MOVES = {
     1176: 'Chuyển cont tàu - cầu - tàu (40"F)', 1162: 'Chuyển cont tàu - cầu - tàu (20"F)',
     1166: 'Chuyển cont tàu - cầu - tàu (40"E)', 1147: 'Chuyển cont tàu - cầu - tàu (20"E)',
     1324: "Bốc xếp Con't - xe", 951: "Nâng hạ cont",
+    1659: 'Bốc xếp tàu <=> bãi (45"F)',
+    1758: "Bốc xếp bãi <=> tàu (20''E)", 1759: "Bốc xếp bãi <=> tàu (40''E)",
 }
+# The same service may also be used for stuffing goods. Require a lift/yard
+# heading, the exact size and an empty or purely operational line description.
+_YARD_NAMES = {1325: "Bốc xếp Con't - con't", 4692: "Cont 45"}
+_YARD_UNITS = {1325: "cont 40", 4692: "cont 45"}
+_YARD_HEADER = re.compile(r"(?:cước )?nâng(?: hạ|/hạ| bãi) cont")
+_YARD_DETAIL = re.compile(
+    r"(?:nâng bãi(?: cảng)? *- *ô ?tô|hạ ô ?tô *- *bãi|đảo chuyển cont)"
+    r"(?: *\( *cont (?:hàng|rỗng) *\))?"
+)
 HANDLING = {
     1246: "Dịch vụ Bốc xếp tàu - kho", 1247: "Dịch vụ Bốc xếp tàu - xe",
     1248: "Dịch vụ giao nhận ủy thác", 1272: "Dịch vụ Bốc xếp kho <=> xe",
@@ -79,6 +91,8 @@ _EXCEPTION = re.compile(
     r"\b(không|chưa|giảm|hoàn|hủy|huỷ|hủy bỏ|thay thế|điều chỉnh|hỗn hợp|nhiều loại|kaly rời|ngoại trừ)\b"
 )
 _MIXED = re.compile(r"\b(và|hoặc|kèm theo hàng)\b|[+&;]")
+_SLING_METHOD = re.compile(r"(dịch vụ bốc xếp tàu - (?:kho|xe)) \( *bằng dây sling *\)")
+_URE_HEADER = re.compile(r"cước bốc xếp ure \( *\w+ *\) tàu [\w .-]+")
 
 
 def _matches(row, allowed):
@@ -100,6 +114,18 @@ def _explicit(row):
     return None
 
 
+def _cargo_detail(row, detail):
+    # Dây Sling also exists as a commodity. Ignore only the exact equipment
+    # clause on a matching handling line. Never discard another cargo label.
+    if (row.group_id is None and row.service in (1246, 1247)
+            and (row.category or "").strip() == "002" and clean(row.uom) == "tấn"
+            and _matches(row, HANDLING)):
+        method = _SLING_METHOD.fullmatch(detail)
+        if method and method[1] == clean(row.service_name):
+            return ""
+    return detail
+
+
 def _infer(row, header, detail):
     if (row.group_id is not None or type(row.invoice_status) is not int
             or row.invoice_status not in (0, 1, 2) or not row.amount
@@ -108,6 +134,9 @@ def _infer(row, header, detail):
     unit, code = clean(row.uom), (row.category or "").strip()
     if (code == "001" and _matches(row, CONTAINER_MOVES)
             and (unit == "cont" or (unit == "cont 20" and row.service == 1324))):
+        return "cont"
+    if (code == "001" and _matches(row, _YARD_NAMES) and unit == _YARD_UNITS[row.service]
+            and _YARD_HEADER.fullmatch(header) and (not detail or _YARD_DETAIL.fullmatch(detail))):
         return "cont"
     if unit != "tấn":
         return None
@@ -125,6 +154,23 @@ def _infer(row, header, detail):
     if match and match[1] == action:
         return match[2]
     return None
+
+
+def _issue(row, detail, header, blocked, conflict):
+    """Keep only a reason code for the drilldown. Descriptions stay in the reader."""
+    if row.group_id is not None:
+        return "unrecognized_code"
+    if row.invoice_status in (3, 6, 7):
+        return "adjustment"
+    if type(row.invoice_status) is not int or row.invoice_status not in (0, 1, 2):
+        return "status"
+    if not row.qty or row.qty < 0 or not row.amount or row.amount < 0:
+        return "values"
+    if blocked or conflict:
+        return "ambiguous"
+    if not detail and not header:
+        return "no_description"
+    return "unmatched"
 
 
 def classify(rows, catalogue):
@@ -147,6 +193,10 @@ def classify(rows, catalogue):
         group = list(parts)
         header = clean(group[0].header_description)
         details = [clean(r.detail_description) for r in group]
+        cargo_details = [_cargo_detail(r, text) for r, text in zip(group, details)]
+        # A separate URE group would invalidate this spelling of UREA.
+        if not occurrences["ure"] and _URE_HEADER.fullmatch(header):
+            header = header.replace(" ure ", " urea ", 1)
         hints = set()
         blocked = False
         choices = []
@@ -160,18 +210,22 @@ def classify(rows, catalogue):
                 blocked = True
             choices.append(choice)
         if not blocked and any(c is None for c in choices):
-            for text in [header, *details]:
+            for text in [header, *cargo_details]:
                 hints.update("cont" if t == "container" else t for t in tokens.findall(text))
                 # The ore freight template has contractual boilerplate after the route.
                 description = text.partition(" theo hợp đồng")[0] if _ORE_ROUTE.match(text) else text
                 if _EXCEPTION.search(text) or _MIXED.search(description):
                     blocked = True
                     break
-        for row, choice, detail in zip(group, choices, details):
+        for row, choice, detail, cargo_detail in zip(group, choices, details, cargo_details):
+            conflict = len(hints) > 1
             if choice is None and not blocked:
-                label = _infer(row, header, detail)
+                label = _infer(row, header, cargo_detail)
                 if label in targets and hints <= {label}:
                     choice = (*targets[label], "inferred")
+                elif label and hints - {label}:
+                    conflict = True
+            issue = _issue(row, detail, header, blocked, conflict) if choice is None else None
             output.append(SalesLine(*(getattr(row, key) for key in _FIELDS),
-                                    *(choice or (None, "", None))))
+                                    *(choice or (None, "", None)), issue))
     return output

@@ -209,3 +209,211 @@ def test_invalid_period_category_amount_or_forged_fields_cannot_create_proposals
     admin = api.headers["admin"]
     assert api.client.post(PROPOSALS, headers=admin, json={**PROPOSAL, **changes}).status_code == 422
     assert api.client.get(REPORT, headers=admin).json()["adjustments"] == []
+
+
+INVOICES = "/api/business/invoices/search"
+
+
+@pytest.fixture
+def invoices(monkeypatch):
+    from datetime import date
+    from decimal import Decimal
+
+    from backend import business_refresh
+    from backend.bravo.cargo import SalesLine, SERVICE_GROUP
+
+    for key in ("BRAVO_TRUST_CERTIFICATE", "RAILWAY_SERVICE_ID", "RAILWAY_DEPLOYMENT_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+    def line(i, **changes):
+        base = dict(doc=i, copies=1, booked=date(2026, 1, i), invoice_status=1, gross_weight=None,
+                    invoice_number=f"{i:06}", matching_reference=0, gross=108, subtotal=100, vat=8,
+                    line=i, account="51131", category="002", amount=100, tax=8, service=900,
+                    service_name="Bốc xếp xe - tàu", canteen=0, uom="Tấn", qty=Decimal("1.25"),
+                    commodity=2118, cargo_name="Quặng", cargo_source=None)
+        return SalesLine(**{**base, **changes})
+
+    rows = [
+        line(1, commodity=None, cargo_name="", cargo_issue="unmatched", gross=209, subtotal=200, vat=17),
+        line(1, line=99, service_name="private-out-of-scope", account="99999",
+             gross=209, subtotal=200, vat=17),
+        line(2, invoice_number=None, matching_reference=1, invoice_status=0, commodity=None,
+             cargo_name="", cargo_issue="values", qty=None),
+        line(3, cargo_source="service", commodity=None, cargo_name=SERVICE_GROUP,
+             uom="Lần", service_name="Phí buộc dây", category="010"),
+        line(4, cargo_source="inferred", invoice_status=3, account="51132"),
+        line(5, cargo_source="alias", cargo_name="Gỗ viên nén"),
+        *(line(i) for i in range(6, 22)),
+        line(22, booked=date(2026, 2, 1), invoice_status=4, invoice_number="private data"),
+    ]
+    report = business_refresh._aggregate_sales(rows, 2026, 1, 2, "00:00 ngày 02/02/2026")
+    report["report_id"] = business_api.report_digest({k: report[k] for k in ("year", "labels", "months")})
+    calls = []
+
+    def fetch(year, last, **kw):
+        calls.append((year, last, kw))
+        return [r for r in rows if kw["first_month"] <= r.booked.month <= last]
+
+    monkeypatch.setattr(business_api, "load_report", lambda: report.copy())
+    monkeypatch.setattr(business_refresh, "read_sales", fetch)
+    for key in ("SERVER", "USER", "PASSWORD"):
+        monkeypatch.setenv("BRAVO_" + key, "private-test-only")
+    return SimpleNamespace(rows=rows, body={"report_id": report["report_id"]}, calls=calls)
+
+
+def test_invoice_pages_are_only_for_full_admin_and_verify_month(api, invoices, monkeypatch):
+    client, headers = api.client, api.headers
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(api.ids["viewer"]))
+    assert client.post(INVOICES, json=invoices.body).status_code == 401
+    for role in ("viewer", "scoped", "manager"):
+        assert client.post(INVOICES, json=invoices.body, headers=headers[role]).status_code == 403
+    for role in ("viewer", "admin"):
+        report = client.get(REPORT, headers=headers[role]).json()
+        assert report["can_lookup_invoices"] == (role == "admin")
+        assert "private" not in str(report) and "invoice_number" not in str(report)
+    for query in ({"month": 3}, {"month": "1"}, {"page": 2}, {"classification": "invalid"},
+                  {"number": "x%"}, {"mode": "x"}, {"limit": 1000}, {"status": 1}):
+        res = client.post(INVOICES, json={**invoices.body, **query}, headers=headers["admin"])
+        assert res.status_code == 422
+    assert client.post(INVOICES, json={"report_id": KEY}, headers=headers["admin"]).status_code == 409
+    assert not invoices.calls
+    monkeypatch.setenv("BRAVO_TRUST_CERTIFICATE", "1")
+    res = client.post(INVOICES, json=dict(invoices.body, month=1, classification="unknown"), headers=headers["admin"])
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+    assert invoices.calls == [(2026, 1, dict(first_month=1, unattended=True, trust_certificate=False,
+                                             timeout_seconds=18))]
+    assert res.json()["total"] == 2
+    a, b = res.json()["lines"]
+    assert a["number"] is None and a["quantity"] is None and b["vat_mismatch"]
+    assert (a["reason"], b["reason"]) == ("values", "unmatched")
+    assert not ({"doc", "line", "gross", "account", "matching_reference"} & set(a))
+    assert "private" not in res.text
+
+
+@pytest.mark.parametrize("opt_in,service,deployment,expected", [
+    ("1", "dashboard", "deployment", True),
+    ("0", "dashboard", "deployment", False),
+    ("1", "dashboard", "", False),
+    ("1", "", "deployment", False),
+    ("1", "", "", False),
+])
+def test_invoice_and_aggregate_tls_policy(invoices, monkeypatch, opt_in, service, deployment, expected):
+    from datetime import datetime
+    from backend import business_refresh
+
+    monkeypatch.setenv("BRAVO_TRUST_CERTIFICATE", opt_in)
+    monkeypatch.setenv("RAILWAY_SERVICE_ID", service)
+    monkeypatch.setenv("RAILWAY_DEPLOYMENT_ID", deployment)
+    report = business_refresh._read_year(datetime(2026, 2, 28))
+    business_refresh.read_invoice_period(report, 2)
+    assert [(args["first_month"], args["trust_certificate"]) for _, _, args in invoices.calls] == [
+        (1, expected), (2, expected)]
+
+
+def test_invoice_search_never_uses_other_references_or_invalid_numbers(api, invoices):
+    def search(**query):
+        response = api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+        assert response.status_code == 200
+        return response.json()
+
+    # A matching attachment is not an electronic invoice number.
+    assert search(month=1, number="2")["lines"] == []
+    assert search(month=1, number="0000")["lines"] == []
+    assert search(month=1, number="", classification="unknown")["lines"][0]["number"] is None
+    february = search(month=2)
+    assert february["total"] == 1 and february["lines"][0]["number"] is None
+    assert "private" not in str(february)
+
+
+def test_missing_lines_match_report_and_preserve_signed_values(api, invoices, monkeypatch):
+    from backend import business_refresh
+
+    # Include an adjustment on a different account within the same invoice.
+    original = invoices.rows[2]._replace(subtotal=80, gross=86, vat=6)
+    correction = original._replace(line=100, account="51132", amount=-20, tax=-2)
+    invoices.rows[2:3] = [original, correction]
+    report = business_refresh._aggregate_sales(invoices.rows, 2026, 1, 2, "00:00 ngày 02/02/2026")
+    report["report_id"] = KEY
+    monkeypatch.setattr(business_api, "load_report", lambda: report)
+    for mode in ("posted", "issued"):
+        body = dict(report_id=KEY, classification="unknown", month=1, mode=mode)
+        response = api.client.post(INVOICES, headers=api.headers["admin"], json=body)
+        assert response.status_code == 200
+        result = response.json()
+        goods = report["months"][0][mode]["audit"]["goods"][""]
+        assert result["total"] == goods["lines"] == len(result["lines"])
+        for key in ("net", "vat"):
+            assert sum(r[key] for r in result["lines"]) == goods[key]
+        if mode == "posted":
+            assert [(r["unit"], r["net"]) for r in result["lines"]] == [
+                ("cl", 100), ("bt", -20), ("cl", 100)]
+
+
+def test_invoice_search_suppresses_lines_when_the_snapshot_changes_mid_read(api, invoices, monkeypatch):
+    report = business_api.load_report()
+    versions = iter([report, dict(report, report_id=KEY)])
+    monkeypatch.setattr(business_api, "load_report", lambda: next(versions))
+    response = api.client.post(INVOICES, headers=api.headers["admin"], json=invoices.body)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "BUSINESS_REPORT_CHANGED"
+    assert "lines" not in response.json()
+
+
+@pytest.mark.parametrize("query,count", [
+    ({"mode": "issued"}, 20), ({"mode": "issued", "classification": "unknown"}, 1),
+    ({"number": "1"}, 1), ({"number": "00000001"}, 1), ({"number": "99"}, 0),
+    ({"classification": "inferred"}, 1), ({"classification": "service"}, 1),
+    ({"classification": "alias"}, 1), ({"classification": "direct"}, 17),
+])
+def test_invoice_search_intersection(api, invoices, query, count):
+    res = api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+    assert res.status_code == 200 and res.json()["total"] == count
+    assert len(res.json()["lines"]) == count
+    assert "private" not in res.text
+    for line in res.json()["lines"]:
+        if "classification" in query:
+            assert line["classification"] == query["classification"]
+        if query.get("mode") == "issued":
+            assert line["status"] in (1, 3)
+
+
+def test_invoice_page_revision_and_source_drift(api, invoices):
+    def search(**query):
+        return api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+
+    first = search().json()
+    assert first["total"] == 22 and first["pages"] == 2 and len(first["lines"]) == 20
+    page = dict(page=2, revision=first["revision"])
+    second = search(**page).json()
+    assert [row["number"] for row in second["lines"]] == [None, "000001"]
+    assert search(**page, mode="issued").status_code == 409
+    # A change on page one must invalidate page two as well, even if totals stay the same.
+    invoices.rows[-2] = invoices.rows[-2]._replace(invoice_number="ABC-21")
+    assert search(**page).status_code == 409
+    invoices.rows[-2] = invoices.rows[-2]._replace(invoice_number="000021")
+    invoices.rows[2] = invoices.rows[2]._replace(service_name="new label")
+    assert search(**page).status_code == 409
+    assert search().status_code == 200
+    invoices.rows[2] = invoices.rows[2]._replace(gross=107, subtotal=99, amount=99)
+    assert search().status_code == 409
+
+
+def test_invoice_disabled_sql_fault_and_busy_are_safe(api, invoices, monkeypatch, caplog):
+    def lookup():
+        return api.client.post(INVOICES, json=invoices.body, headers=api.headers["admin"])
+
+    with business_api._lookup_slot:
+        assert lookup().status_code == 429
+    with monkeypatch.context() as settings:
+        settings.delenv("BRAVO_SERVER")
+        assert lookup().status_code == 503
+        report = api.client.get(REPORT, headers=api.headers["admin"]).json()
+        assert not report["can_lookup_invoices"] and report["report"]["months"]
+    assert not invoices.calls
+
+    def fail(*args):
+        raise RuntimeError("private-error")
+
+    monkeypatch.setattr(business_api, "read_invoice_period", fail)
+    response = lookup()
+    assert response.status_code == 503 and "private" not in response.text and "private" not in caplog.text

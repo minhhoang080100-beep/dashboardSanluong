@@ -82,10 +82,78 @@ def test_conflicts_preserve_the_original_and_do_not_spread_a_header_hint():
     second = row(line=2, header_description="Cước bốc xếp Urea")
     left, right = classify([primary, second], CATALOGUE)
     assert left.commodity == 9000 and left.cargo_source is None and right.commodity is None
+    assert left.cargo_issue is None and right.cargo_issue == "ambiguous"
     assert resolve({**CONT, "uom": "Cont 40"}).commodity is None
     assert resolve({**CONT, "service": 1163, "service_name": CONTAINER_MOVES[1163],
                     "uom": "Cont 20"}).commodity is None
     assert resolve({**CONT, "detail_description": "Bốc xếp Than"}).commodity is None
+
+
+@pytest.mark.parametrize("name,expected", [("UREA", 2126), ("NPK", 2129)])
+def test_sling_in_service_template_is_equipment_not_a_second_cargo(name, expected):
+    cat = CATALOGUE + [(3551, "D", "Dây Sling")]
+    header = f"Cước bốc xếp {name} tàu Test 01"
+    detail = "Dịch vụ bốc xếp tàu - kho ( bằng dây sling )"
+    first = row(header_description=header, detail_description=detail)
+    second = row(header_description=header, line=2, service=1248,
+                 service_name="Dịch vụ giao nhận ủy thác", category="004")
+    matches = classify([first, second], cat)
+    assert [(line.commodity, line.cargo_source) for line in matches] == [(expected, "inferred")] * 2
+    for changed in (detail + " và than", "Dịch vụ bốc xếp tàu - xe (bằng dây sling)",
+                    "Bốc xếp dây sling", "Đóng gói hàng"):
+        assert resolve(dict(header_description=header, detail_description=changed), cat).commodity is None
+    first.commodity = first.group_id = 3551
+    first.cargo_name = "Dây Sling"
+    a, b = classify([first, second], cat)
+    assert a.commodity == 3551 and a.cargo_source is None and b.commodity is None
+    assert b.cargo_issue == "ambiguous"
+
+
+def test_abbreviated_ure_requires_specific_header_and_unambiguous_catalogue():
+    header = "Cước bốc xếp URE ( A ) tàu Test 01"
+    assert resolve(dict(header_description=header)).commodity == 2126
+    assert resolve(dict(header_description=header), CATALOGUE + [(123, "ALT", "URE")]).commodity is None
+    for text in ("URE", "Cước bốc xếp tàu URE", header + " và NPK", header + " thay thế"):
+        assert resolve(dict(header_description=text)).commodity is None
+
+
+@pytest.mark.parametrize("service,name,unit", [
+    (1325, "Bốc xếp Con't - con't", "Cont 40"), (4692, "Cont 45", "Cont 45"),
+])
+def test_container_yard_moves_require_a_matching_verb_unit_and_service(service, name, unit):
+    fields = dict(service=service, service_name=name, uom=unit, category="001",
+                  header_description="Cước nâng hạ cont")
+    for text in ("", "Nâng bãi cảng - Ô tô ( Cont hàng )", "Hạ ôtô - bãi (cont rỗng )"):
+        item = resolve(dict(fields, detail_description=text))
+        assert (item.commodity, item.cargo_source) == (2117, "inferred")
+    for changes in (dict(header_description="Đóng hàng cont"), dict(detail_description="Rút hàng"),
+                    dict(detail_description="Hạ ôtô - bãi (cont rỗng) kèm hàng"),
+                    dict(header_description=""), dict(uom="Cont"), dict(service_name="Cont"),
+                    dict(uom="Cont 45" if service == 1325 else "Cont 40"), dict(amount=0),
+                    dict(invoice_status=3), dict(invoice_status=7), dict(qty=-1),
+                    dict(category="009"), dict(group_id=999)):
+        assert resolve(fields | changes).commodity is None
+    assert resolve(fields | dict(group_id=2291, commodity=2291, cargo_name="Gỗ đóng kiện")).commodity == 2291
+
+
+@pytest.mark.parametrize("service", [1659, 1758, 1759])
+def test_container_vessel_yard_moves_keep_direct_groups_and_reject_conflicts(service):
+    fields = dict(service=service, service_name=CONTAINER_MOVES[service], uom="Cont", category="001")
+    assert resolve(fields).commodity == 2117
+    for changes in (dict(service_name="Khác"), dict(uom="Tấn"), dict(category="002"),
+                    dict(header_description="Bốc xếp Than"), dict(invoice_status=6)):
+        assert resolve(fields | changes).commodity is None
+
+
+@pytest.mark.parametrize("changes,issue", [
+    ({}, "no_description"), ({"invoice_status": 6}, "adjustment"), ({"invoice_status": 4}, "status"),
+    ({"qty": None}, "values"), ({"group_id": 666}, "unrecognized_code"),
+    ({"detail_description": "private"}, "unmatched"),
+    ({"detail_description": "Bốc xếp NPK và Urea"}, "ambiguous"),
+])
+def test_unassigned_rows_keep_only_safe_reason_codes(changes, issue):
+    item = resolve(changes)
+    assert item.cargo_issue == issue and not item.cargo_name and "private" not in item.cargo_issue
 
 
 def test_service_only_requires_consistent_id_title_category_and_non_tonne_unit():
