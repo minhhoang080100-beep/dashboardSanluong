@@ -174,6 +174,90 @@ def test_service_only_requires_consistent_id_title_category_and_non_tonne_unit()
         assert resolve({**MOORING, **fields}).cargo_source is None
 
 
+# These combinations describe a service, not the contents of a container.
+# Every participant on a synthetic voucher shares the same header.
+def document(header, *lines):
+    catalogue = CATALOGUE + [(2127, "NH", "Nắp hầm")]
+    return classify([row(line=i, header_description=header, **fields)
+                     for i, fields in enumerate(lines, 1)], catalogue)
+
+
+def test_weighing_pair_requires_both_distinct_container_fees_and_no_other_lines():
+    title = "Phí cân hàng tàu Test 01 ( A 2 )"
+    a = dict(service=1038, category="004", service_name="Phí cân hàng (xuất thẳng tàu)", uom="Cont")
+    b = dict(a, service=1053, service_name="Phí cân hàng (nhập chờ xuất)")
+    assert [r.commodity for r in document(title, a, b)] == [2117, 2117]
+    for lines in ((a,), (a, a), (a, b, b), (a, b, CONT)):
+        assert document(title, *lines)[0].commodity is None
+    for changes in (dict(copies=2), dict(service_name="Cân hàng khác"), dict(uom="Tấn"),
+                    dict(category="002"), dict(qty=0), dict(amount=-1), dict(invoice_status=3),
+                    dict(account="51132"), dict(group_id=98), dict(detail_description="Bốc xếp"),
+                    dict(group_id=9000, commodity=9000, cargo_name="Than")):
+        assert document(title, a, b | changes)[0].commodity is None
+    for header in ("", "Cân hàng tàu X", "Phí cân hàng tàu X và Y", "Phí cân hàng tàu X UREA"):
+        assert document(header, a, b)[0].commodity is None
+
+
+def test_hatch_fee_requires_confirmed_quay_move_and_preserves_real_hatch_goods():
+    title = "Cước bốc xếp tàu Test 01 ( X 2 )"
+    fee = dict(service=864, category="001", service_name="Đóng/mở hầm tàu", uom="Nắp")
+    crane = dict(fee, detail_description="Phí cẩu bờ đóng/mở nắp hầm tàu Test 01 (X/Y)")
+    for line in (fee, crane, dict(fee, detail_description="Đóng/mở hầm tàu (01/02)")):
+        matches = document(title, line, CONT, MOORING)
+        assert [(r.commodity, r.cargo_source) for r in matches] == [
+            (2117, "inferred"), (2117, "inferred"), (None, "service")]
+        assert document(title, line)[0].commodity is None
+    for other in (dict(CONT, uom="Tấn"), dict(CONT, service=1159, service_name=CONTAINER_MOVES[1159]),
+                  dict(CONT, service_name="Khác"), dict(CONT, group_id=9000, commodity=9000, cargo_name="Than")):
+        assert document(title, fee, other)[0].commodity is None
+    for extra in (" và NPK", " kèm theo hàng", " Than", " điều chỉnh"):
+        changed = dict(crane, detail_description=crane["detail_description"] + extra)
+        assert all(r.commodity is None for r in document(title, changed, CONT))
+    direct = dict(crane, commodity=2127, cargo_name="Nắp hầm", group_id=2127)
+    assert [r.commodity for r in document(title, direct, CONT)] == [2127, None]
+    assert document(title, crane, CONT, dict(service=871, service_name="Bốc xếp"))[0].commodity is None
+
+
+@pytest.mark.parametrize("svc,size,peer,other", [(1833,"20F",4631,4632), (1834,"40F",4633,4634)])
+def test_yard_transfer_needs_compatible_size(svc, size, peer, other):
+    title = "Cước bốc xếp"
+    move = dict(CONT, service=peer, service_name=CONTAINER_MOVES[peer])
+    fee = dict(CONT, service=svc, service_name=f"Nâng đảo chuyển P.vụ BX tàu ({size})")
+    detail = f"Nâng đảo chuyển P/vụ xuất nhập bãi ({size})"
+    assert document(title, fee, move)[0].commodity == 2117
+    assert document(title, dict(fee, detail_description=detail), move)[0].commodity == 2117
+    assert document(title, dict(fee, detail_description=detail.replace(size, "45F")), move)[0].commodity is None
+    assert document(title, fee)[0].commodity is None
+    assert document(title, fee, dict(CONT, service=other, service_name=CONTAINER_MOVES[other]))[0].commodity is None
+
+
+def test_transport_service_never_maps_from_unit_alone():
+    line = dict(category="002", uom="Cont", service=3489, service_name="Cước vận chuyển")
+    header = "Cước đóng hàng xe - cont"
+    assert all(r.commodity == 2117 for r in document(header, line, line))
+    for change in (dict(category="009"), dict(service_name="Vận chuyển"), dict(uom="Tấn"),
+                   dict(detail_description="Tôn cuộn"), dict(group_id=4500), dict(invoice_status=6)):
+        assert document(header, line, line | change)[0].commodity is None
+    for text in ("Vận chuyển cont", "", "Cước đóng hàng xe - cont UREA"):
+        assert document(text, line)[0].commodity is None
+
+
+def test_specific_fee_labels_require_the_current_catalogue_and_positive_lines():
+    coal = dict(service=915, service_name="Máy xúc Cảng vun than khi làm tàu", uom="Tấn", category="002")
+    treatment = dict(service=14388975, service_name="Phí dịch vụ hun trùng cont", uom="Cont", category="009")
+    current = CATALOGUE[:-1] + [(2116, "T", "Than")]
+    assert resolve(coal).commodity is None
+    for fields, value in ((coal, 2116), (treatment, 2117)):
+        result = resolve(fields, current)
+        assert result.commodity == value and result.cargo_source == "inferred"
+        for changes in (dict(service_name="Khác"), dict(category="004"), dict(invoice_status=7),
+                        dict(qty=0), dict(amount=None), dict(detail_description="Ghi chú khác")):
+            assert resolve(fields | changes, current).commodity is None
+    # No transfer to another line even with the same quantity on the same invoice.
+    other = dict(service=894, service_name="Phí cân hàng", category="004")
+    assert classify([row(**coal), row(line=2, **other)], current)[1].commodity is None
+
+
 def test_counts_amounts_and_actual_weights_are_conserved_without_disclosing_descriptions():
     raw = [row(doc=1, line=1, **PELLETS), row(doc=2, line=2, **MOORING),
            row(doc=3, line=3, header_description="Bốc xếp NPK"), row(doc=4, line=4, **CONT),

@@ -21,6 +21,7 @@ TARGETS = {
     "npk": (2129, "NPK"),
     "kaly": (2125, "KALY"),
     "quặng": (2118, "Q"),
+    "than": (2116, "T"),
 }
 
 # Service identifiers are scoped to the Bravo catalogue. An ID alone, a revenue
@@ -61,7 +62,7 @@ CONTAINER_MOVES = {
     1176: 'Chuyển cont tàu - cầu - tàu (40"F)', 1162: 'Chuyển cont tàu - cầu - tàu (20"F)',
     1166: 'Chuyển cont tàu - cầu - tàu (40"E)', 1147: 'Chuyển cont tàu - cầu - tàu (20"E)',
     1324: "Bốc xếp Con't - xe", 951: "Nâng hạ cont",
-    1659: 'Bốc xếp tàu <=> bãi (45"F)',
+    1659: 'Bốc xếp tàu <=> bãi (45"F)', 1660: 'Bốc xếp tàu <=> bãi (45"E)',
     1758: "Bốc xếp bãi <=> tàu (20''E)", 1759: "Bốc xếp bãi <=> tàu (40''E)",
 }
 # The same service may also be used for stuffing goods. Require a lift/yard
@@ -93,10 +94,24 @@ _EXCEPTION = re.compile(
 _MIXED = re.compile(r"\b(và|hoặc|kèm theo hàng)\b|[+&;]")
 _SLING_METHOD = re.compile(r"(dịch vụ bốc xếp tàu - (?:kho|xe)) \( *bằng dây sling *\)")
 _URE_HEADER = re.compile(r"cước bốc xếp ure \( *\w+ *\) tàu [\w .-]+")
+_WEIGH_PAIR = {1038: "Phí cân hàng (xuất thẳng tàu)", 1053: "Phí cân hàng (nhập chờ xuất)"}
+_HATCH = {864: "Đóng/mở hầm tàu"}
+_YARD_TRANSFER = {1833: "Nâng đảo chuyển P.vụ BX tàu (20F)", 1834: "Nâng đảo chuyển P.vụ BX tàu (40F)"}
+_SHIP_SUFFIX = r"[\w .-]+(?: *\([\w ./-]+\))?"
+_HATCH_LIFT = re.compile(r"phí cẩu bờ đóng/mở nắp hầm tàu (" + _SHIP_SUFFIX + r")")
+_HATCH_DETAIL = re.compile(r"(?:phí cẩu bờ )?đóng/mở hầm tàu(?: *\([\w ./-]+\))?")
+_QUAY_HEADER = re.compile(r"cước bốc xếp tàu " + _SHIP_SUFFIX + r"(?: *- *\w+ cầu)?")
+_SCALE_HEADER = re.compile(r"phí cân hàng tàu " + _SHIP_SUFFIX)
+_QUAY_MOVES = {1150, 1151, 1152, 1153, 1154, 1161, 1163, 1195, 1659, 1660, 1758, 1759}
 
 
 def _matches(row, allowed):
     return row.service in allowed and clean(row.service_name) == clean(allowed[row.service])
+
+
+def _operation(row, category, unit, services):
+    return ((row.category or "").strip() == category and clean(row.uom) == unit
+            and _matches(row, services))
 
 
 def _explicit(row):
@@ -114,7 +129,13 @@ def _explicit(row):
     return None
 
 
-def _cargo_detail(row, detail):
+def _cargo_detail(row, detail, companions):
+    # "Nắp hầm" is also a catalogue item. On the exact hatch-opening fee
+    # template it is equipment. Keep the trailing text for conflict checks.
+    if row.service == 864 and 864 in companions:
+        lift = _HATCH_LIFT.fullmatch(detail)
+        if lift:
+            return lift[1]
     # Dây Sling also exists as a commodity. Ignore only the exact equipment
     # clause on a matching handling line. Never discard another cargo label.
     if (row.group_id is None and row.service in (1246, 1247)
@@ -126,10 +147,51 @@ def _cargo_detail(row, detail):
     return detail
 
 
+def _positive(row):
+    return (type(row.invoice_status) is int and row.invoice_status in (0, 1, 2)
+            and row.amount is not None and row.amount > 0 and row.qty is not None and row.qty > 0)
+
+
+def _container_services(group, header, details, choices):
+    """Recognise complete service combinations, never propagate a neighbouring cargo ID."""
+    services = {r.service for r in group}
+    if not services.intersection({864, 1038, 1053, 1833, 1834, 3489}):
+        return set()
+    if any(not _positive(r) or r.copies != 1 or r.account != group[0].account for r in group):
+        return set()
+    if services == _WEIGH_PAIR.keys() and len(group) == 2 and _SCALE_HEADER.fullmatch(header):
+        if not any(details) and all(_operation(r, "004", "cont", _WEIGH_PAIR) for r in group):
+            return services
+    if services == {3489} and header == "cước đóng hàng xe - cont":
+        if not any(details) and all(_operation(r, "002", "cont", {3489: "Cước vận chuyển"}) for r in group):
+            return services
+    if 864 in services and _QUAY_HEADER.fullmatch(header) and services & _QUAY_MOVES:
+        for row, text, choice in zip(group, details, choices):
+            if _operation(row, "001", "nắp", _HATCH):
+                if text and not (_HATCH_LIFT.fullmatch(text) or _HATCH_DETAIL.fullmatch(text)):
+                    return set()
+            elif not _operation(row, "001", "cont", CONTAINER_MOVES) and not (choice and choice[2] == "service"):
+                return set()
+        return {864}
+    if header == "cước bốc xếp" and services.intersection(_YARD_TRANSFER):
+        sizes = {1833: ("20f", {4631, 4634}), 1834: ("40f", {4632, 4633})}
+        matched = set()
+        for row, text in zip(group, details):
+            if _operation(row, "001", "cont", _YARD_TRANSFER):
+                size, moves = sizes[row.service]
+                if not moves.intersection(services):
+                    return set()
+                if text and not re.fullmatch(r"nâng đảo chuyển \w+/vụ xuất nhập bãi \(" + size + r"\)", text):
+                    return set()
+                matched.add(row.service)
+            elif row.service not in {4631, 4632, 4633, 4634} or not _operation(row, "001", "cont", CONTAINER_MOVES):
+                return set()
+        return matched
+    return set()
+
+
 def _infer(row, header, detail):
-    if (row.group_id is not None or type(row.invoice_status) is not int
-            or row.invoice_status not in (0, 1, 2) or not row.amount
-            or row.amount < 0 or not row.qty or row.qty < 0):
+    if row.group_id is not None or not _positive(row):
         return None
     unit, code = clean(row.uom), (row.category or "").strip()
     if (code == "001" and _matches(row, CONTAINER_MOVES)
@@ -138,6 +200,10 @@ def _infer(row, header, detail):
     if (code == "001" and _matches(row, _YARD_NAMES) and unit == _YARD_UNITS[row.service]
             and _YARD_HEADER.fullmatch(header) and (not detail or _YARD_DETAIL.fullmatch(detail))):
         return "cont"
+    if _operation(row, "009", "cont", {14388975: "Phí dịch vụ hun trùng cont"}) and not detail:
+        return "cont"
+    if _operation(row, "002", "tấn", {915: "Máy xúc Cảng vun than khi làm tàu"}) and not detail:
+        return "than"
     if unit != "tấn":
         return None
     # Only a direct action + cargo phrase is usable. A word in a vessel name is insufficient.
@@ -193,7 +259,6 @@ def classify(rows, catalogue, *, matched_docs=()):
         group = list(parts)
         header = clean(group[0].header_description)
         details = [clean(r.detail_description) for r in group]
-        cargo_details = [_cargo_detail(r, text) for r, text in zip(group, details)]
         # A separate URE group would invalidate this spelling of UREA.
         if not occurrences["ure"] and _URE_HEADER.fullmatch(header):
             header = header.replace(" ure ", " urea ", 1)
@@ -209,7 +274,11 @@ def classify(rows, catalogue, *, matched_docs=()):
             elif row.group_id is not None:
                 blocked = True
             choices.append(choice)
+        companions = set()
+        cargo_details = details
         if not blocked and any(c is None for c in choices):
+            companions = _container_services(group, header, details, choices)
+            cargo_details = [_cargo_detail(r, text, companions) for r, text in zip(group, details)]
             for text in [header, *cargo_details]:
                 hints.update("cont" if t == "container" else t for t in tokens.findall(text))
                 # The ore freight template has contractual boilerplate after the route.
@@ -220,7 +289,7 @@ def classify(rows, catalogue, *, matched_docs=()):
         for row, choice, detail, cargo_detail in zip(group, choices, details, cargo_details):
             conflict = len(hints) > 1
             if choice is None and not blocked:
-                label = _infer(row, header, cargo_detail)
+                label = "cont" if row.service in companions else _infer(row, header, cargo_detail)
                 if label in targets and hints <= {label}:
                     choice = (*targets[label], "inferred")
                 elif label and hints - {label}:

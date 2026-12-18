@@ -45,6 +45,15 @@ Mỗi trang đọc lại kỳ đã chọn từ Bravo, tối đa 20 dòng hiển 
 
 Mã hàng gốc được ưu tiên. Mục **Suy ra từ mô tả hoặc dịch vụ** tách các dòng nhận diện theo mẫu diễn giải và danh mục Bravo. Ví dụ, cụm “bằng dây sling” trong dịch vụ bốc xếp tàu về kho hoặc xe mô tả dụng cụ khi trùng đúng mẫu dịch vụ. Nếu có xung đột mã hàng, nhiều loại hàng hoặc diễn giải điều chỉnh, giữ nguyên phần chưa rõ. Excel chỉ dùng đối chiếu ngoại tuyến. Không gán mã hàng theo số tiền, tên tàu hay tên khách hàng.
 
+Một số dịch vụ container cần kiểm tra cả chứng từ. Các dòng phải cùng tài khoản, đủ số lượng và tiền dương, đúng tên dịch vụ, đơn vị và khoản mục.
+
+- Hai phí cân 1038 và 1053 phải xuất hiện đúng một lần mỗi loại trên chứng từ cân container, không có dòng khác.
+- Phí đóng mở hầm 864 cần đi kèm thao tác container qua tàu. Trường hợp chỉ ghi phí hầm hoặc có hàng khác vẫn chờ xác minh.
+- Dịch vụ đảo chuyển 1833 và 1834 cần có lượt bốc xếp bãi tương ứng với kích cỡ 20 hoặc 40 feet.
+- Mã 3489 chỉ được suy ra Cont khi toàn bộ chứng từ thuộc dịch vụ này ở khoản 002, đơn vị Cont, đầu chứng từ ghi “Cước đóng hàng xe - cont” và các dòng không có diễn giải riêng. Quy tắc này không áp dụng cho cước vận chuyển khoản 009.
+
+Phí hun trùng container và dịch vụ vun than có thể xác định từ tên, mã dịch vụ và đơn vị phù hợp theo danh mục. Kết quả chỉ áp dụng cho dòng đủ điều kiện. Hai dòng có cùng số tấn vẫn có thể thuộc hai mặt hàng khác nhau. Các lượt cân và bốc xếp của cùng lô được giữ riêng trong tấn dịch vụ.
+
 ## Cấu hình đọc Bravo trên backend
 
 1. Đặt `DASHBOARD_BUSINESS_FILE` ở thư mục riêng có quyền ghi, ví dụ `/data/business-report.json` trên Railway. Mặc định tệp nằm cạnh cơ sở dữ liệu quản trị. Không cần nạp tệp Excel hoặc JSON ban đầu.
