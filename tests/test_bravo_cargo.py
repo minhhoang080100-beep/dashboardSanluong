@@ -258,6 +258,111 @@ def test_specific_fee_labels_require_the_current_catalogue_and_positive_lines():
     assert classify([row(**coal), row(line=2, **other)], current)[1].commodity is None
 
 
+RENTAL = (
+    dict(service=935, service_name="Phí thuê đất làm bãi tập kết đá", category="003", uom="M2"),
+    dict(service=1018, service_name="Cước thuê kho CFS", category="003", uom="M2"),
+    dict(service=933, service_name="Tiền công bảo vệ hàng trong bãi", category="012", uom="Tháng"),
+)
+PAIR_CATALOGUE = CATALOGUE + [(2130, "DR", "Đá rời"), (2135, "GA", "GAS"),
+                              (2150, "TBAI", "Thuê Bãi"), (3551, "D", "Dây Sling")]
+CO = dict(group_id=2117, group_code="CO", commodity=2117, cargo_name="Cont")
+GAS = dict(group_id=2135, group_code="GA", commodity=2135, cargo_name="GAS")
+
+
+def paired(header, *lines, catalogue=PAIR_CATALOGUE):
+    return classify([row(line=i, header_description=header, **part)
+                     for i, part in enumerate(lines, 1)], catalogue)
+
+
+def test_stone_yard_requires_full_three_line_template_and_preserves_booking_date():
+    rental = "Cước thuê bãi tháng 02/2026"
+    result = paired(rental, *RENTAL)
+    assert [(r.commodity, r.cargo_source) for r in result] == [(2130, "inferred")] * 3
+    assert all(r.booked == date(2026, 1, 8) for r in result)
+    assert paired("Thuê bãi đất tháng 1.2026", *RENTAL)[0].commodity == 2130
+    for heading in ("Cước thuê bãi tháng 13/2026", "Thuê bãi", rental + " và Than", rental + " điều chỉnh",
+                    "Thuê bãi tháng 01/2025", "Thuê bãi tháng 07/2026"):
+        assert not any(r.commodity for r in paired(heading, *RENTAL))
+    for group in (RENTAL[:2], RENTAL + RENTAL[:1], (RENTAL[0], RENTAL[0], RENTAL[2])):
+        assert not any(r.commodity for r in paired(rental, *group))
+    for modified in (dict(account="51132"), dict(copies=2), dict(amount=0), dict(qty=-1),
+                     dict(category="002"), dict(invoice_status=6), dict(invoice_status=0),
+                     dict(service_name="Khác"), dict(uom="Tấn"), dict(group_id=999),
+                     dict(detail_description="Hàng khác"), GAS,
+                     dict(group_id=999, commodity=999, group_code="DR", cargo_name="Đá rời")):
+        assert paired(rental, RENTAL[0], RENTAL[1] | modified, RENTAL[2])[0].commodity is None
+    for cat in (CATALOGUE, CATALOGUE + [(2130, "BAD", "Đá rời")],
+                PAIR_CATALOGUE + [(999, "D2", "ĐÁ RỜI")]):
+        assert paired(rental, *RENTAL, catalogue=cat)[0].commodity is None
+
+
+def test_container_warehouse_keeps_inconsistent_details_and_sling_separate():
+    a = dict(service=1912, service_name="Dịch vụ bốc xếp cont 20''-kho", uom="Cont")
+    b = dict(service=1248, service_name="Dịch vụ giao nhận ủy thác", uom="Tấn", category="004")
+    h = "Cước bốc xếp cont - kho"
+    assert [r.commodity for r in paired(h, a, b)] == [2117, 2117]
+    assert paired(h, a)[0].commodity is None
+    assert paired(h, a, dict(b, detail_description="Ghi chú"))[0].commodity is None
+    assert not any(r.commodity for r in paired(h, dict(a, detail_description="Dây Sling"), b))
+    old = "Đóng rút cont - kho"
+    detail = "Dịch vụ bốc xếp cont 20'' - kho X"
+    assert paired(old, dict(a, detail_description=detail), b)[1].commodity == 2117
+    sling = dict(a, detail_description=detail + " (Dây Sling)")
+    assert not any(r.commodity for r in paired(old, sling, b, catalogue=CATALOGUE))
+    assert paired(h, a | CO | {"group_code": "ERR"}, b)[1].commodity is None
+    for suffix in (" (Dây Sling)", " + Than", " (điều chỉnh)"):
+        assert not any(r.commodity for r in paired(old, dict(a, detail_description=detail + suffix), b))
+
+
+@pytest.mark.parametrize("service,unit,title", [
+    (952, "Chuyến", "Phí bảo vệ đường ống và đảm bảo ANTT"),
+    (14501375, "Tấn", "Phí đảm bảo ANTT"),
+])
+def test_gas_security_fee_needs_original_gas_assignment(service, unit, title):
+    h = "Hàng thông qua cảng tàu Test Gas"
+    line = dict(service=928, service_name="Hàng thông qua Cảng", category="012", uom="Tấn",
+                qty=20, detail_description="Hàng thông qua cảng ( tàu Test Gas )")
+    fee = dict(service=service, service_name=title, category="012", uom=unit, qty=20 if unit == "Tấn" else 1)
+    result = paired(h, fee, line | GAS)
+    assert [(v.commodity, v.cargo_source) for v in result] == [(2135, "inferred"), (2135, None)]
+    for anchor in (line, line | CO, line | GAS | {"group_code": "X"}):
+        assert paired(h, anchor, fee)[1].commodity is None
+    assert paired(h.replace("Test", "Other"), line | GAS, fee)[1].commodity is None
+    assert paired(h, line | GAS, dict(fee, qty=2))[1].commodity is None
+    assert paired(h, line | GAS, fee, fee)[1].commodity is None
+
+
+def test_semicolons_in_stuffing_template_need_confirmed_steps_and_direct_peer():
+    title = "Cước đóng hàng xe - cont"
+    first = "Đóng hàng xe – container 20 feet; nâng hạ thử bãi tại cảng AB theo số X"
+    other = ("Đóng hàng xe – container 20 feet; nâng hạ container bãi cảng ↔ xe; "
+             "vận chuyển bãi cảng ↔ kho tại cảng AB theo số Y")
+    base = dict(service=1838, service_name="Nâng hạ phục vụ đóng rút cont", category="001", uom="Cont",
+                detail_description=first)
+    anchor = base | CO
+    assert [r.commodity for r in paired(title, anchor, base, dict(base, detail_description=other))] == [2117] * 3
+    long_only = dict(base, detail_description=other)
+    assert paired(title, long_only | CO, long_only)[1].commodity is None
+    assert paired(title, base, base)[0].commodity is None
+    assert paired(title, base, base | GAS)[0].commodity is None
+    for change in (first.replace("thử", "khác"), first + "; thêm dịch vụ", other + " và than",
+                   first + " NPK", first.replace("20", "40"), first + " thay thế"):
+        assert paired(title, anchor, dict(base, detail_description=change))[1].commodity is None
+
+
+def test_tally_needs_matching_direct_line_and_nonpositive_discounts_stay_unassigned():
+    line = dict(service=4637, category="004", service_name="Dịch vụ kiểm đếm hàng tại Cảng",
+                detail_description="Dịch vụ kiểm đếm hàng tại cảng AB theo số X")
+    assert paired("Kiểm đếm (1 cont)", line | CO, line)[1].commodity == 2117
+    for header in ("Kiểm đếm ngoài cont", "Kiểm đếm trừ (1 cont)", "Hàng khác (1 cont)", "Kiểm đếm (0 cont)"):
+        assert paired(header, line | CO, line)[1].commodity is None
+    assert paired("Kiểm đếm (1 cont)", line, line)[1].commodity is None
+    assert paired("Kiểm đếm (1 cont)", line | CO, dict(line, amount=-1))[1].commodity is None
+    discount = dict(service=1850, service_name="Khấu trừ giảm giá", qty=0, amount=-10)
+    sale = dict(group_id=2125, commodity=2125, cargo_name="KALY", group_code="KALY")
+    assert paired("Cước bốc xếp tàu Test", sale, discount)[1].commodity is None
+
+
 def test_counts_amounts_and_actual_weights_are_conserved_without_disclosing_descriptions():
     raw = [row(doc=1, line=1, **PELLETS), row(doc=2, line=2, **MOORING),
            row(doc=3, line=3, header_description="Bốc xếp NPK"), row(doc=4, line=4, **CONT),

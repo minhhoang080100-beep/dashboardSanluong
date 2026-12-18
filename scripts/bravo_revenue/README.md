@@ -54,6 +54,14 @@ Một số dịch vụ container cần kiểm tra cả chứng từ. Các dòng 
 
 Phí hun trùng container và dịch vụ vun than có thể xác định từ tên, mã dịch vụ và đơn vị phù hợp theo danh mục. Kết quả chỉ áp dụng cho dòng đủ điều kiện. Hai dòng có cùng số tấn vẫn có thể thuộc hai mặt hàng khác nhau. Các lượt cân và bốc xếp của cùng lô được giữ riêng trong tấn dịch vụ.
 
+Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng trống bằng bộ dịch vụ trên cùng chứng từ. Chỉ xét tài khoản 51131, chứng từ có một bản, trạng thái hóa đơn 1 và các dòng có số lượng, tiền dương. Mã, tên dịch vụ, khoản mục, đơn vị tính và diễn giải phải cùng khớp mẫu. Mã nhóm đã có được ưu tiên. Khi có dấu hiệu mâu thuẫn, dòng trống tiếp tục chờ xác minh.
+
+- Đá rời cần đủ ba dòng thuê bãi tập kết đá, thuê kho và bảo vệ (935, 1018, 933). Tháng thuê phải là tháng hạch toán hoặc tháng liền kề. Luôn giữ ngày ghi sổ của Bravo.
+- Cont có thể nhận diện từ cặp 1912 và 1248. Đây là nhóm dịch vụ container, hàng đóng bên trong cần được xác minh riêng. Các chứng từ chỉ có dịch vụ 1838 hoặc chỉ có 4637 phải có dòng khác đã được Bravo gán Cont trực tiếp.
+- Phí 952 hoặc 14501375 cần đi kèm dòng 928 có mã GAS gốc. Tên tàu ở đầu chứng từ phải trùng với chi tiết. Khoản phí phải tính theo một chuyến hoặc cùng số tấn với dòng 928 tùy loại phí.
+
+Các dòng bổ sung mang dấu `inferred` để phân biệt với mã có sẵn trên Bravo. Tệp Excel và dữ liệu đối chiếu chuyến chỉ dùng để rà soát bên ngoài hệ thống. Không dùng số tiền đơn lẻ để gán mặt hàng hay tự phân bổ giảm giá.
+
 ## Cấu hình đọc Bravo trên backend
 
 1. Đặt `DASHBOARD_BUSINESS_FILE` ở thư mục riêng có quyền ghi, ví dụ `/data/business-report.json` trên Railway. Mặc định tệp nằm cạnh cơ sở dữ liệu quản trị. Không cần nạp tệp Excel hoặc JSON ban đầu.

@@ -3,6 +3,7 @@ from collections import Counter, namedtuple
 from itertools import groupby
 import re
 
+from .invoice_rules import CATALOGUE_KEYS, invoice_label
 from .tonnage import normalize_unit as clean
 
 
@@ -15,6 +16,7 @@ SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo
 
 # Require the current target ID, code and name to agree before using an alternative source.
 TARGETS = {
+    **CATALOGUE_KEYS,
     "gỗ viên nén": (14558655, "GVNEN"),
     "cont": (2117, "CO"),
     "urea": (2126, "U"),
@@ -275,11 +277,19 @@ def classify(rows, catalogue, *, matched_docs=()):
                 blocked = True
             choices.append(choice)
         companions = set()
+        candidate = None
         cargo_details = details
         if not blocked and any(c is None for c in choices):
             companions = _container_services(group, header, details, choices)
             cargo_details = [_cargo_detail(r, text, companions) for r, text in zip(group, details)]
-            for text in [header, *cargo_details]:
+            candidate = invoice_label(group, header, details)
+            # Only the fully matched rental heading describes a service named
+            # like a cargo. Only the verified stuffing template uses semicolons
+            # to separate steps. All other text still participates in checks.
+            scan_header = "" if candidate == "đá rời" else header
+            if candidate == "cont" and group[0].service == 1838:
+                cargo_details = [text.replace(";", " ") for text in cargo_details]
+            for text in [scan_header, *cargo_details]:
                 hints.update("cont" if t == "container" else t for t in tokens.findall(text))
                 # The ore freight template has contractual boilerplate after the route.
                 description = text.partition(" theo hợp đồng")[0] if _ORE_ROUTE.match(text) else text
@@ -289,7 +299,7 @@ def classify(rows, catalogue, *, matched_docs=()):
         for row, choice, detail, cargo_detail in zip(group, choices, details, cargo_details):
             conflict = len(hints) > 1
             if choice is None and not blocked:
-                label = "cont" if row.service in companions else _infer(row, header, cargo_detail)
+                label = candidate or ("cont" if row.service in companions else _infer(row, header, cargo_detail))
                 if label in targets and hints <= {label}:
                     choice = (*targets[label], "inferred")
                 elif label and hints - {label}:
