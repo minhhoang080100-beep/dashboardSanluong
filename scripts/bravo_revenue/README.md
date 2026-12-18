@@ -33,6 +33,17 @@ python -m scripts.bravo_revenue.refresh --year 2026
 - **Điều chỉnh** áp dụng cho chứng từ đã hạch toán, không ghi vào Bravo. Người tạo được hủy đề nghị còn chờ, quản trị viên thứ hai duyệt hoặc từ chối. Các đề nghị gắn với tháng và cơ sở số liệu hạch toán tháng đó. Thay đổi ở tháng khác không làm mất hiệu lực. Khi tổng tiền theo khoản mục, số lượng chứng từ hoặc số dòng trong tháng thay đổi, cần rà soát lại. Lịch sử phiên bản cũ vẫn được giữ trong SQLite.
 - Quản trị viên cần đủ quyền ở cả hai xí nghiệp. Để cấp quyền chỉ đọc cho người xem hoặc quản lý có đủ hai xí nghiệp, đặt `DASHBOARD_BUSINESS_READER_IDS` thành danh sách ID nội bộ cách nhau bằng dấu phẩy. Kiểm tra ID khi chuyển cơ sở dữ liệu quản trị.
 
+### Doanh thu theo nhóm hàng và loại hàng
+
+Trong **Kinh doanh → Mặt hàng**, chọn một nhóm để xem các loại bên trong, rồi chọn loại để xem tên gốc Bravo. CSV theo phần đang xem. Trang **DT mặt hàng** cuối tệp Excel gồm cả kỳ và chế độ hóa đơn đã chọn. Bấm dấu cộng để xem từng tên Bravo. Khi tổng hợp lại chỉ cộng một cấp.
+
+Danh mục dùng chung trong `backend/business_goods.py` áp dụng cho báo cáo đã lưu và các lần làm mới. Phần tổng hợp đọc đúng một lần từng dòng trong `audit.goods`. Các khoản điều chỉnh theo khoản mục chưa được phân bổ cho từng loại hàng. Số tấn dịch vụ có thể lặp giữa các công đoạn.
+
+- Năm nhóm chính gồm Hàng rời, Hàng bao, Hàng container, Hàng sắt thép và Hàng khác. Ô trống hoặc dấu gạch ngang cho biết chưa có giá trị xác định ở cấp đó.
+- Quặng sắt và Đá trắng cần có tên rõ ràng. Các tên đá, quặng khác được giữ riêng để xác nhận. Phân bón ghi rõ bao hoặc bịch vào Hàng bao, ghi rõ rời vào Hàng rời, thiếu quy cách vào Chờ xác nhận.
+- Chờ xác nhận gồm các tên đã có trên báo cáo nhưng chưa đủ căn cứ xếp nhóm, kể cả tên mới chưa khai báo. Chưa xác định mặt hàng dành cho dòng thiếu tên. Dịch vụ và thu nhập khác có dòng riêng để đối chiếu tổng.
+- Danh mục TOS là căn cứ xây dựng quy tắc. Không tự ghép hóa đơn với chuyến tàu để suy ra tên hoặc quy cách hàng.
+
 ### Tra cứu hóa đơn chưa xác định mặt hàng
 
 Quản trị viên có quyền ở cả hai xí nghiệp chọn tháng và mở bảng chưa xác định mặt hàng, sau đó bấm **Tra cứu … dòng hóa đơn**. Bảng chi tiết lấy xí nghiệp theo tài khoản của từng dòng, kể cả khi một chứng từ có nhiều xí nghiệp.

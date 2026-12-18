@@ -9,8 +9,8 @@ import pytest
 from backend.business_export import export_report
 
 
-def goods(tons, units, missing=0):
-    return dict(tonQty=tons, tonByUnit=units, tonBreakdown={"unknownQty": missing})
+def goods(tons, units, missing=0, *, net=0, vat=0, lines=1):
+    return dict(net=net, vat=vat, lines=lines, tonQty=tons, tonByUnit=units, tonBreakdown={"unknownQty": missing})
 
 
 def stats(codes, cargo):
@@ -23,13 +23,13 @@ def stats(codes, cargo):
 def report():
     first = stats({"002": {"cl": [1001, 80], "bt": [2707, 217], "c5": [1234, 99]},
                    "005": {"vp": [1000, 80]}, "?": {"other": [222, 18]}},
-                  {"Đá": goods(12.345, {"cl": 10, "bt": 2.345}),
-                   "Than": goods(None, {}, missing=1), "Khác": goods(None, {}),
+                  {"Đá": goods(12.345, {"cl": 10, "bt": 2.345}, net=4942, vat=396, lines=3),
+                   "Than": goods(None, {}, missing=1, net=1000, vat=80), "Khác": goods(None, {}, net=222, vat=18),
                    "": goods(0, {"cl": 0})})
     second = stats({"002": {"bt": [-11, -1]}, "005": {"vp": [0, 123]}},
-                   {"Đá": goods(2.124, {"bt": -1.1, "vp": 3, "other": .224}, missing=2),
-                    "": goods(None, {}, missing=1)})
-    issued = stats({"005": {"cl": [3210, 256]}}, {"Gỗ": goods(1.5, {"cl": 1.5})})
+                   {"Đá": goods(2.124, {"bt": -1.1, "vp": 3, "other": .224}, missing=2, net=-11, vat=-1, lines=3),
+                    "": goods(None, {}, missing=1, vat=123)})
+    issued = stats({"005": {"cl": [3210, 256]}}, {"Gỗ": goods(1.5, {"cl": 1.5}, net=3210, vat=256)})
     return {"year": 2028, "asOf": "16:10 ngày 18/02/2028", "labels": {"002": "Bốc xếp", "005": "Cầu bến"},
             "months": [dict(month=1, posted=first, issued=issued),
                        dict(month=2, posted=second, issued=stats({}, {}))]}
@@ -51,7 +51,7 @@ def test_monthly_revenue_totals_retain_signs_and_all_accounts(report):
     before = deepcopy(report)
     book = workbook(report)
     assert report == before
-    assert book.sheetnames == ["T01.2028", "SL 01", "T02.2028", "SL 02"]
+    assert book.sheetnames == ["T01.2028", "SL 01", "T02.2028", "SL 02", "DT mặt hàng"]
     sheet = book["T01.2028"]
     assert sheet["A9"].value == "002"
     assert sheet["B9"].value == "Bốc xếp"
@@ -77,7 +77,7 @@ def test_monthly_revenue_totals_retain_signs_and_all_accounts(report):
 
 def test_filtered_month_keeps_ytd_and_missing_tons_are_not_zeros(report):
     book = workbook(report, month=2)
-    assert book.sheetnames == ["T02.2028", "SL 02"]
+    assert book.sheetnames == ["T02.2028", "SL 02", "DT mặt hàng"]
     assert dong(book["T02.2028"], "L8") == 6153
     sheet = book["SL 02"]
     assert "DỊCH VỤ" in sheet["C1"].value
@@ -104,14 +104,68 @@ def test_issued_mode_uses_its_own_source_and_ignores_adjustments(report):
 def test_formula_like_names_and_older_records_are_safe(report):
     report["labels"]["002"] = "=1+2"
     report["months"][0]["posted"]["audit"]["goods"] = {
-        "=1+2": {"tonQty": 2}, "#N/A": {"tonQty": 0}, "@cargo": {"tonQty": 8}}
+        "=1+2": dict(net=6164, vat=494, lines=1, tonQty=2), "#N/A": dict(net=0, vat=0, lines=1, tonQty=0),
+        "@cargo": dict(net=0, vat=0, lines=1, tonQty=8)}
     book = workbook(report, month=1)
     assert book["T01.2028"]["B9"].value == "=1+2"
     assert cargo(book["SL 01"], "=1+2") == [None, None, 2, None, None, 2, 2, 2, None, None]
+    assert {"=1+2", "#N/A", "@cargo"} <= {c.value for c in book["DT mặt hàng"]["C"]}
     for sheet in book:
         assert sheet.freeze_panes == "C6"
         assert sheet.page_setup.fitToWidth == 1
         assert all(c.data_type not in {"f", "e"} for row in sheet for c in row)
+
+
+def test_goods_revenue_outline_reconciles_each_level_in_dong(report):
+    report["months"][0]["posted"] = stats({"002": {"cl": [1300, 130]}}, {
+        "Ngô rời": goods(11.5, {"cl": 11.5}, net=100, vat=8, lines=2),
+        "DDGS": goods(10.625, {"cl": 10.625}, net=200, vat=16),
+        "Than": goods(None, {}, net=800, vat=64),
+        "Điện": goods(None, {}, net=100, vat=10),
+        "Tên mới": goods(None, {}, net=100, vat=10),
+        "": goods(0, {"cl": 0}, vat=22),
+    })
+    report["months"][1]["posted"] = stats({"002": {"bt": [-20, -2]}}, {
+        "Ngô rời": goods(-.125, {"bt": -.125}, net=-20, vat=-2),
+    })
+    sheet = workbook(report)["DT mặt hàng"]
+    assert sheet.sheet_properties.outlinePr.summaryBelow is False
+    assert "LŨY KẾ ĐẾN THÁNG 02 NĂM 2028" in sheet["C2"].value
+    assert [c.value for c in sheet[6][3:]] == [8, 1280, 128, 1408, 22]
+    assert sheet["E6"].number_format == "#,##0"
+    assert sheet["H6"].number_format == "#,##0.000"
+    levels = [[], [], []]
+    for i, row in enumerate(sheet.iter_rows(min_row=7, max_row=sheet.max_row - 1, values_only=True), 7):
+        dim = sheet.row_dimensions[i]
+        levels[dim.outlineLevel].append(row)
+        assert dim.hidden == (dim.outlineLevel == 2)
+        assert dim.collapsed == (dim.outlineLevel == 1 and row[3] is not None)
+    for level in levels:
+        assert [sum(row[k] or 0 for row in level) for k in range(3, 8)] == [8, 1280, 128, 1408, 22]
+    groups = {r[0]: r[3:] for r in levels[0]}
+    assert list(groups)[:5] == ["Hàng rời", "Hàng bao", "Hàng container", "Hàng sắt thép", "Hàng khác"]
+    assert groups["Hàng rời"] == (5, 1080, 86, 1166, 22)
+    assert groups["Hàng bao"] == (None,) * 5
+    for kind in ("Đá trắng", "Quặng sắt", "Phân bón", "Cá ngừ"):
+        assert next(row[3:] for row in levels[1] if row[1] == kind) == (None,) * 5
+    assert groups["Dịch vụ và thu nhập khác"] == (1, 100, 10, 110, None)
+    assert groups["Chờ xác nhận"] == (1, 100, 10, 110, None)
+    assert groups["Chưa xác định mặt hàng"] == (1, 0, 22, 22, 0)
+    assert next(r[3:] for r in levels[1] if r[1] == "Thức ăn gia súc") == (4, 280, 22, 302, 22)
+    assert next(r for r in levels[2] if r[2] == "Ngô rời") == (
+        "Hàng rời", "Thức ăn gia súc", "Ngô rời", 3, 80, 6, 86, 11.375)
+
+
+def test_goods_revenue_respects_month_and_issued_filter(report):
+    monthly = workbook(report, month=2)["DT mặt hàng"]
+    assert monthly["C2"].value == "THÁNG 02 NĂM 2028"
+    assert [c.value for c in monthly[6][3:]] == [4, -11, 122, 111, 2.124]
+    assert "Than" not in {c.value for c in monthly["C"]}
+    issued = workbook(report, mode="issued")["DT mặt hàng"]
+    assert "đã phát hành" in issued["A3"].value
+    assert [c.value for c in issued[6][3:]] == [1, 3210, 256, 3466, 1.5]
+    empty = workbook(report, mode="issued", month=2)["DT mặt hàng"]
+    assert [c.value for c in empty[6][3:]] == [0, 0, 0, 0, None]
 
 
 def _alerts(sheet):
@@ -166,10 +220,10 @@ def test_quantities_flag_repeats_and_missing_without_removing_lines(report):
 
 def test_cargo_review_describes_only_selected_month_without_adding_totals(report):
     selected = stats({"002": {"cl": [138, 11], "bt": [300, 24]}, "005": {"vp": [1234, 99]}}, {
-        "Gỗ viên nén": goods(1234.125, {"cl": 1234.125}),
-        "Đá": goods(2.5, {"bt": 2.5}),
-        "": goods(-.125, {"cl": -.125}, missing=1),
-        "Dịch vụ không gắn mặt hàng": goods(None, {}),
+        "Gỗ viên nén": goods(1234.125, {"cl": 1234.125}, net=150, vat=12),
+        "Đá": goods(2.5, {"bt": 2.5}, net=300, vat=24),
+        "": goods(-.125, {"cl": -.125}, missing=1, net=-12, vat=-1, lines=2),
+        "Dịch vụ không gắn mặt hàng": goods(None, {}, net=1234, vat=99, lines=2),
     })
     selected.update(taxMismatch=1, vatDelta=1)
     report["months"][1]["posted"] = selected
@@ -181,11 +235,12 @@ def test_cargo_review_describes_only_selected_month_without_adding_totals(report
     }
     book = workbook(report, month=2)
     assert book.sheetnames == baseline.sheetnames
-    for sheet in book:
+    for sheet in book.worksheets[:2]:
         rows = list(sheet.values)
         assert rows[:-1] == list(baseline[sheet.title].values)
         assert all(cell is None for cell in rows[-1][1:])
-    revenue, quantities = book.worksheets
+    revenue, quantities, by_goods = book.worksheets
+    assert list(by_goods.values) == list(baseline[by_goods.title].values)
     assert "tháng 02 đã gồm 2 dòng dịch vụ" in revenue["A"][-1].value
     assert "1.234 đồng trước VAT" in revenue["A"][-1].value
     assert quantities["E6"].value == 1236.5 and quantities["H6"].value == 1248.845
@@ -211,8 +266,9 @@ def test_cargo_review_does_not_copy_previous_mode_month_or_empty_groups(report):
     updated = workbook(report)
     assert "12,345 tấn" in updated["SL 01"]["A"][-1].value
     assert "0,000 tấn" not in updated["SL 01"]["A"][-1].value
-    for sheet in workbook(report, month=2):
+    for sheet in workbook(report, month=2).worksheets[:2]:
         assert list(sheet.values) == list(original[sheet.title].values) == list(updated[sheet.title].values)
+    assert list(original["DT mặt hàng"].values) == list(updated["DT mặt hàng"].values)
     for sheet in workbook(report, "issued"):
         assert list(sheet.values) == list(issued[sheet.title].values)
 

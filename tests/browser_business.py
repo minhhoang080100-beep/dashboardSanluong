@@ -216,7 +216,8 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
                 try:
                     selected = [m for m in report["months"] if not month or m["month"] == month]
                     assert book.sheetnames == [title for m in selected for title in
-                                               (f"T{m['month']:02d}.{report['year']}", f"SL {m['month']:02d}")]
+                                               (f"T{m['month']:02d}.{report['year']}", f"SL {m['month']:02d}")] + ["DT mặt hàng"]
+                    assert book["DT mặt hàng"]["E6"].value == sum(m[mode]["net"] for m in selected)
                     for m in selected:
                         sheet = book[f"T{m['month']:02d}.{report['year']}"]
                         cumulative = sum(p[mode]["net"] for p in report["months"] if p["month"] <= m["month"])
@@ -304,7 +305,29 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
                     expect(summary).to_contain_text("Chưa đủ dữ liệu")
             period.select_option("")
         tab(page, "Mặt hàng")
-        expect(heading).to_contain_text("Theo mặt hàng")
+        expect(heading).to_contain_text("Theo nhóm hàng")
+        primary = ["Hàng rời", "Hàng bao", "Hàng container", "Hàng sắt thép", "Hàng khác"]
+        rows = page.locator(".biz-scroll tbody tr")
+        assert [rows.nth(i).locator("th").inner_text() for i in range(5)] == primary
+        page.locator(".biz-details").scroll_into_view_if_needed()
+        snapshot(page, "doanh-thu-nhom")
+        links = rows.locator(".biz-cell-link").filter(has_not_text="Chưa xác định mặt hàng")
+        if links.count():
+            group = links.first.inner_text()
+            links.first.click()
+            expect(heading).to_contain_text("Theo loại hàng · " + group)
+            snapshot(page, "doanh-thu-loai")
+            links.first.click()
+            expect(heading).to_contain_text("Tên Bravo · " + group)
+            assert "Loại hàng" in csv(page)
+            page.set_viewport_size({"width": 390, "height": 850})
+            expect(page.locator(".biz-goods-info")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            snapshot(page, "doanh-thu-nguon-mobile")
+            page.get_by_role("button", name="Bỏ lọc").click()
+            expect(heading).not_to_contain_text("Tên Bravo · " + group)
+            page.set_viewport_size({"width": 1440, "height": 960})
+            page.get_by_role("button", name="Theo nhóm hàng", exact=True).click()
         page.locator(".biz-evidence summary").click()
         goods_csv = csv(page)
         assert str(net) in goods_csv

@@ -258,3 +258,10 @@
   .biz-block,.biz-metric { box-shadow: none; }
   .biz-trend { display: none; }
 }
+.biz-goods-info { display: grid; gap: 6px; margin: 0 0 14px; font-size: 13px; color: var(--biz-muted); }
+.biz-goods-info p { margin: 0; line-height: 1.5; }
+.biz-goods-info .biz-actions { justify-content: flex-start; flex-wrap: wrap; }
+.biz-goods-info .biz-actions button { white-space: normal; min-height: 40px; }
+@media print { .biz-goods-info .biz-actions { display: none; } }
+.biz-goods-groups .biz-scroll tbody tr:nth-child(6) > * { border-top: 2px solid var(--border-color); }
+.biz-goods-groups .biz-scroll tbody tr:nth-child(n+6) { background: var(--surface-muted); }

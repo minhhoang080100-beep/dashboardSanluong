@@ -15,6 +15,7 @@ if __package__:
     from .bravo.invoices import matching_lines
     from .bravo.source import document_key
     from .business_export import export_report
+    from .business_goods import goods_catalog
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
 else:
@@ -24,6 +25,7 @@ else:
     from bravo.invoices import matching_lines
     from bravo.source import document_key
     from business_export import export_report
+    from business_goods import goods_catalog
     from control_store import ControlError, require_admin, require_scope
     from control_api import InputModel, business_reader, get_store, require_user
 
@@ -140,6 +142,7 @@ def business_report(user=Depends(_reader), store=Depends(get_store)):
     changes = ([dict(item, report_id=key) for item in adjustments.list_adjustments(store, user, scope)] if manage
                else [dict(item, status="approved") for item in adjustments.approved_amounts(store, scope)])
     return {"report": report, "can_manage": manage, "adjustments": changes,
+            "goods_catalog": goods_catalog(report),
             "can_lookup_invoices": manage and can_lookup_invoices(report),
             "refresh_status": refresh_status}
 

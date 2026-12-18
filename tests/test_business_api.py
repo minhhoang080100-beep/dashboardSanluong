@@ -51,6 +51,19 @@ def snapshot(monkeypatch):
     return data
 
 
+def test_revenue_catalog_is_outside_source_report_and_uses_full_names(api, snapshot):
+    snapshot["months"][0]["posted"]["audit"] = {
+        "goods": {"Quặng": {}, "Quặng sắt": {}, "NPK": {}, "NPK bao 50kg": {}},
+    }
+    body = api.client.get(REPORT, headers=api.headers["admin"]).json()
+    assert body["report"] == snapshot
+    catalog = body["goods_catalog"]
+    assert catalog["types"]["Hàng bao"] == ["Phân bón"]
+    paths = {row["source"]: row["group"] for row in catalog["entries"]}
+    assert paths == {"Quặng": "Chờ xác nhận", "Quặng sắt": "Hàng rời",
+                     "NPK": "Chờ xác nhận", "NPK bao 50kg": "Hàng bao"}
+
+
 def test_only_authorized_report_reads_can_trigger_bravo(api, snapshot, monkeypatch):
     checks = []
     def check(data):

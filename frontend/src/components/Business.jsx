@@ -18,7 +18,7 @@ const tabs = [
 const views = {
   revenue: [['items','Theo khoản mục'], ['units','Theo đơn vị'], ['months','Theo tháng']],
   volume: [['invoiceTons','Theo mặt hàng'], ['unitTons','Theo xí nghiệp'], ['monthlyTons','Theo tháng']],
-  goods: [['goods','Theo mặt hàng'], ['missing','Chưa xác định'], ['methods','Cách phân loại']],
+  goods: [['groups','Theo nhóm hàng'], ['types','Theo loại hàng'], ['sources','Tên Bravo'], ['missing','Chưa xác định'], ['methods','Cách phân loại']],
   invoices: [['statuses','Theo trạng thái']],
 };
 const modeNames = { posted:'Đã hạch toán', issued:'Chỉ đã phát hành' };
@@ -48,6 +48,14 @@ function cards(ctx, tab) {
     ['Bravo trước VAT',fmt(net),'Đồng · Số gốc trên hóa đơn'],
     service, invoices, sourceTotal,
   ];
+  if (tab === 'goods' && ctx.goodsPaths) {
+    const g = ctx.goodsPaths;
+    return [original,
+      ['Đã phân nhóm hàng',fmt(g.assigned),fmt(g.assignedLines)+' dòng · trước VAT'],
+      ['Chờ xác nhận',fmt(g.review),fmt(g.reviewLines)+' dòng đã có tên Bravo'],
+      ['Chưa xác định mặt hàng',fmt(ctx.missing),fmt(ctx.missingLines)+' dòng thiếu mặt hàng'],
+    ];
+  }
   if (tab === 'goods') return [
     original, service,
     ['Chưa xác định mặt hàng',fmt(ctx.missingLines),'Dòng hóa đơn trong kỳ'],
@@ -174,7 +182,7 @@ function Table({model, title, rowAction}) {
     region.current?.scrollIntoView({block:'start'});
   }
   const row = (cells,key) => {
-    const action = key!=='total' && rowAction(cells[0]);
+    const action = key!=='total' && rowAction(cells);
     return <tr key={key}>{cells.map((x,i) => i===0
     ? <th scope="row" key={i}>{action ?
       <button type="button" className="biz-cell-link" onClick={action}>{x}<ChevronRight size={15}/></button> : x}</th>
@@ -280,24 +288,35 @@ function MissingGoodsSummary({ctx,manage,canLookup}) {
 
 function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
   const controls=useRef(null);
-  const choices = views[tab].filter(([id]) => id!=='unitTons' || ctx.hasUnits);
+  const choices = tab==='goods' && !ctx.goodsPaths
+    ? [['goods','Theo mặt hàng'], ...views.goods.slice(3)]
+    : views[tab].filter(([id]) => id!=='unitTons' || ctx.hasUnits);
   const [combined, setCombined] = useState(false);
   const [view,title] = choices.find(([id])=>id===selection.view) || choices[0];
-  const model = businessTable(ctx, view, combined);
+  const isGoods = ['groups','types','sources'].includes(view);
+  const group = isGoods && view!=='groups' ? selection.group : '';
+  const kind = group && view==='sources' ? selection.kind : '';
+  const model = businessTable(ctx, view, combined, {group,kind});
   const heading = (view==='missing' ? 'Mặt hàng chưa xác định theo tháng' :
-    view==='methods' ? 'Căn cứ phân loại bổ sung' : title) + (combined && view==='items' ? ' · Gộp 001 và 002' : '');
+    view==='methods' ? 'Căn cứ phân loại bổ sung' : isGoods ? [title,group,kind].filter(Boolean).join(' · ') : title) + (combined && view==='items' ? ' · Gộp 001 và 002' : '');
   function exportCsv() {
     const csv = businessCsv(model, [heading,ctx.name,modeNames[ctx.mode],ctx.asOf, 'Tiền tính bằng đồng']);
     const filename = ['Kinh-doanh',ctx.report.year,ctx.period||'luy-ke',view,ctx.mode].join('-')+'.csv';
     download(new Blob([csv],{type:'text/csv;charset=utf-8'}),filename);
   }
-  function rowAction(label) {
-    if (label==='Chưa xác định mặt hàng' && (view==='goods' || view==='methods')) {
+  function drill(next) {
+    navigate(next);
+    focusSelection(controls);
+  }
+  function rowAction([label,parent,count]) {
+    if (label==='Chưa xác định mặt hàng' && (isGoods || view==='goods' || view==='methods')) {
       return ()=>{
         navigate({view:'missing'});
         focusSelection(controls);
       };
     }
+    if (view==='groups' && (parent!=null || ctx.goodsPaths.types[label]?.length)) return ()=>drill({view:'types',group:label});
+    if (view==='types' && count!=null) return ()=>drill({view:'sources',group:parent,kind:label});
     if (view==='missing' && canLookup) {
       const item = ctx.months.find((m)=>monthLabel(m.month)===label);
       if (item) return ()=>navigate({tab:'invoices', month:String(item.month), view:'missingOnly'});
@@ -324,9 +343,23 @@ function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
           <ReceiptText size={16} aria-hidden="true"/>Tra cứu {fmt(ctx.missingLines)} dòng hóa đơn
         </button>}
     </div>}
+    {isGoods && <div className="biz-goods-info">
+      {group && <div className="biz-row biz-actions">
+        <button type="button" className="biz-link" onClick={()=>drill(kind ? {view:'types',group} : {view:'groups'})}>
+          <ArrowLeft size={15}/>{kind ? 'Các loại trong '+group : 'Tất cả nhóm hàng'}
+        </button>
+        <button type="button" onClick={()=>drill({view})}>Bỏ lọc</button>
+      </div>}
+      {view==='groups' && <p>Chọn nhóm để xem loại hàng. Dấu gạch ngang cho biết chưa có dữ liệu đủ căn cứ. Các khoản ngoài 5 nhóm vẫn nằm trong tổng Bravo.</p>}
+      {view==='types' && <p>Chọn loại hàng để xem tên gốc trên Bravo.</p>}
+      {group==='Chờ xác nhận' && <p>Đá và quặng chưa rõ loại được giữ riêng. Phân bón thiếu quy cách chưa xếp vào hàng bao.</p>}
+      {group && <p>CSV xuất phần đang xem. Excel gồm toàn bộ kỳ đã chọn.</p>}
+    </div>}
     {view==='missing' && ctx.missingLines>0 && <MissingGoodsSummary ctx={ctx} manage={manage} canLookup={canLookup}/>}
     {view==='methods' && <p className="biz-advice">Chỉ gồm các dòng cần phân loại thêm. Mỗi dòng đã được tính trong bảng mặt hàng. Cần kiểm tra các dòng suy ra trước khi chốt.</p>}
-    <Table model={model} title={heading} rowAction={rowAction} key={[view,ctx.mode,ctx.period,combined].join(':')}/>
+    <div className={view==='groups' ? 'biz-goods-groups' : undefined}>
+      <Table model={model} title={heading} rowAction={rowAction} key={[view,ctx.mode,ctx.period,combined,group,kind].join(':')}/>
+    </div>
   </section>;
 }
 
@@ -353,7 +386,7 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
 
   function navigate(next) {
     if (busy) return;
-    setSelection((old)=>({...old, ...(next.tab ? {view:''} : {}), ...next, unavailable:false}));
+    setSelection((old)=>({...old, group:'', kind:'', ...(next.tab ? {view:''} : {}), ...next, unavailable:false}));
     if (next.tab && next.view!=='missingOnly') focusSelection(switchBar);
   }
 
@@ -391,7 +424,7 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
             <Icon size={17} aria-hidden="true"/>{name}{id==='adjustments' && pending>0 && <span className="biz-badge">{pending}</span>}
           </button>)}
       </div>
-      {tab!=='adjustments' && <small>Excel gồm doanh thu và tấn dịch vụ gốc, chưa cộng điều chỉnh.</small>}
+      {tab!=='adjustments' && <small>Excel gồm doanh thu theo khoản mục, theo mặt hàng và tấn dịch vụ, chưa cộng điều chỉnh.</small>}
     </div>
     <Metrics items={cards(ctx,tab)}/>
     {ctx.changes.length>0 && tab!=='adjustments' && <p className="biz-export-scope">Tệp Excel luôn dùng số gốc trước điều chỉnh.</p>}

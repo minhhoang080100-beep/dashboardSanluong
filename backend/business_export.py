@@ -11,8 +11,10 @@ from openpyxl.worksheet.page import PageMargins
 
 if __package__:
     from .bravo.model import PUBLISHED
+    from .business_goods import MISSING, PRIMARY_GROUPS, TEMPLATE_TYPES, classify_goods, row_sort_key
 else:
     from bravo.model import PUBLISHED
+    from business_goods import MISSING, PRIMARY_GROUPS, TEMPLATE_TYPES, classify_goods, row_sort_key
 
 
 MODES = {"posted": "Chứng từ đã hạch toán", "issued": "Hóa đơn đã phát hành"}
@@ -53,7 +55,7 @@ def _write(sheet, row, col, value, *, span=1, height=1, style="detail", align="c
         cell.fill = FILLS[style]
 
 
-def _sheet(book, name, title, report, mode, month, unit):
+def _base_sheet(book, name, widths):
     sheet = book.create_sheet(name)
     sheet.sheet_view.showGridLines = False
     sheet.freeze_panes = "C6"
@@ -63,12 +65,17 @@ def _sheet(book, name, title, report, mode, month, unit):
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.fitToWidth, sheet.page_setup.fitToHeight = 1, 0
     sheet.page_margins = PageMargins(left=.25, right=.25, top=.25, bottom=.25)
-    for i, width in enumerate([7, 44] + [19] * 10, 1):
+    for i, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(i)].width = width
     for i, h in enumerate([24, 23, 23, 26, 33], 1):
         sheet.row_dimensions[i].height = h
     _write(sheet, 1, 1, "CÔNG TY CỔ PHẦN", span=2, style="title")
     _write(sheet, 2, 1, "CẢNG NGHỆ TĨNH", span=2, style="title")
+    return sheet
+
+
+def _sheet(book, name, title, report, mode, month, unit):
+    sheet = _base_sheet(book, name, [7, 44] + [19] * 10)
     _write(sheet, 1, 3, title, span=10, style="title")
     _write(sheet, 2, 3, f"THÁNG {month:02d} NĂM {report['year']}", span=10, style="title")
     _write(sheet, 3, 1, f"Bravo. {MODES[mode]}. Cập nhật lúc {report['asOf']}. "
@@ -261,6 +268,71 @@ def _quantity_sheet(book, report, mode, month, periods):
         _note(sheet, sheet.max_row + 1, note)
 
 
+def _sales_by_goods(periods):
+    """Fold each Bravo source once. The review counters are subsets of these rows."""
+    sources = defaultdict(dict)
+    for period in periods:
+        for name, item in period["audit"]["goods"].items():
+            amounts = sources[name]
+            for key in ("lines", "net", "vat"):
+                amounts[key] = amounts.get(key, 0) + item[key]
+            if item["tonQty"] is not None:
+                amounts["tons"] = amounts.get("tons", 0) + Decimal(str(item["tonQty"]))
+
+    groups = {group: {kind: {} for kind in TEMPLATE_TYPES.get(group, ())} for group in PRIMARY_GROUPS}
+    classified = [(classify_goods(name), name) for name in sources]
+    for (group, kind), name in sorted(classified, key=lambda p: (row_sort_key(*p[0]), p[1].casefold(), p[1])):
+        groups.setdefault(group, {}).setdefault(kind, {})[name] = sources[name]
+    return groups, _totals(sources)
+
+
+def _sales_row(sheet, row, labels, amounts, level):
+    style = ("header", "total", "detail")[level]
+    dim = sheet.row_dimensions[row]
+    dim.outlineLevel = level
+    dim.hidden = level == 2
+    dim.collapsed = level == 1 and bool(amounts)
+    dim.height = 20 * max(len(wrap(text or "", width=w)) for text, w in zip(labels, (22, 23, 28)))
+    for col, text in enumerate(labels, 1):
+        _write(sheet, row, col, text, align="left", style=style)
+    net, vat = amounts.get("net"), amounts.get("vat")
+    gross = net + vat if amounts else None
+    for col, value in enumerate((amounts.get("lines"), net, vat, gross, amounts.get("tons")), 4):
+        _write(sheet, row, col, value, align="right", fmt=NUMBER if col == 8 else "#,##0", style=style)
+
+
+def _goods_sheet(book, report, mode, month, periods):
+    sheet = _base_sheet(book, "DT mặt hàng", [30, 31, 36, 12, 23, 22, 23, 19])
+    sheet.sheet_properties.outlinePr.summaryBelow = False
+    _write(sheet, 1, 3, "DOANH THU THEO NHÓM HÀNG VÀ LOẠI HÀNG", span=6, style="title")
+    period = f"THÁNG {month:02d}" if month else f"LŨY KẾ ĐẾN THÁNG {report['months'][-1]['month']:02d}"
+    _write(sheet, 2, 3, f"{period} NĂM {report['year']}", span=6, style="title")
+    _write(sheet, 3, 1, f"Bravo. {MODES[mode]}. Cập nhật lúc {report['asOf']}. "
+           "Số liệu gốc chưa gồm điều chỉnh trên dashboard.", span=6, style="note", align="left")
+    _write(sheet, 3, 7, "Số tiền tính bằng đồng", span=2, style="note", align="right")
+    _write(sheet, 4, 1, "Ô trống là chưa có dữ liệu. Mở dấu + để xem chi tiết. Chỉ cộng một cấp vì tổng nhóm đã gồm các loại hàng "
+           "và các dòng Bravo bên dưới.", span=8, style="note", align="left")
+    for col, label in enumerate(("Nhóm hàng", "Loại hàng", "Tên trên Bravo", "Số dòng", "Trước VAT",
+                                 "VAT", "Sau VAT", "Tấn dịch vụ"), 1):
+        _write(sheet, 5, col, label, style="header")
+    groups, total = _sales_by_goods(periods)
+    _sales_row(sheet, 6, ("TỔNG CỘNG", None, None), total or {"lines": 0, "net": 0, "vat": 0}, 0)
+    row = 7
+    for group, kinds in groups.items():
+        subtotals = {kind: _totals(names) for kind, names in kinds.items()}
+        _sales_row(sheet, row, (group, None, None), _totals(subtotals), 0)
+        row += 1
+        for kind, names in kinds.items():
+            _sales_row(sheet, row, (None, kind, None), subtotals[kind], 1)
+            row += 1
+            for source, amounts in names.items():
+                _sales_row(sheet, row, (group, kind, source or MISSING), amounts, 2)
+                row += 1
+    _write(sheet, row, 1, "Chỉ cộng số tấn dịch vụ đã ghi nhận. Một lô hàng có thể phát sinh nhiều dịch vụ. "
+           "Không dùng tổng này làm sản lượng thông qua.", span=8, style="note", align="left")
+    sheet.row_dimensions[row].height = 26
+
+
 def export_report(report, mode, month) -> bytes:
     """Produce a fixed, formula-free snapshot. Month 0 includes all monthly tabs."""
     if mode not in MODES or type(month) is not int or not 0 <= month <= 12:
@@ -276,6 +348,7 @@ def export_report(report, mode, month) -> bytes:
         if not month or row["month"] == month:
             _revenue_sheet(book, report, mode, row["month"], periods)
             _quantity_sheet(book, report, mode, row["month"], periods)
+    _goods_sheet(book, report, mode, month, periods[-1:] if month else periods)
     output = BytesIO()
     book.save(output)
     return output.getvalue()

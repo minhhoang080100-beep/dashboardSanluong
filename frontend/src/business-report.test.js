@@ -420,3 +420,59 @@ test('invoice overview counts blanks only among issued documents and keeps missi
     assert.deepEqual(invoiceCounts(selectReport(snapshot,'2',mode)),{issued:2,missing:0});
   }
 });
+
+test('business groups reconcile once, keep template blanks, and drill down without redistributing changes', () => {
+  const data = fixture();
+  data.goods_catalog = {
+    groups: ['Hàng rời','Hàng bao','Hàng container','Hàng sắt thép','Hàng khác'],
+    types: {'Hàng rời':['Đá trắng','Quặng sắt'],'Hàng bao':['Phân bón']},
+    entries: [
+      {source:'Đá',group:'Chờ xác nhận',type:'Đá'},
+      {source:'NPK',group:'Chờ xác nhận',type:'Phân bón chưa rõ quy cách'},
+      {source:'',group:'Chưa xác định mặt hàng',type:'Chưa xác định mặt hàng'},
+    ],
+  };
+  const ctx = selectReport(data,'','posted');
+  assert.equal(ctx.goodsPaths.review, 295);
+  assert.equal(ctx.goodsPaths.assigned, 0);
+  for (const view of ['groups','types','sources']) {
+    const model = businessTable(ctx,view);
+    assert.deepEqual(model.total.slice(-5),[6,300,26,326,2.25]);
+    assert.equal(model.rows.reduce((sum,row)=>sum+(row.at(-4)??0),0),300);
+  }
+  const rows = businessTable(ctx,'groups').rows;
+  assert.deepEqual(rows.slice(0,5).map((r)=>r[0]),data.goods_catalog.groups);
+  assert.deepEqual(rows[1],['Hàng bao',null,null,null,null,null]);
+  assert.deepEqual(rows[5],['Chờ xác nhận',5,295,25,320,2.25]);
+  const blank = businessTable(ctx,'types',false,{group:'Hàng bao'});
+  assert.deepEqual(blank.rows,[['Phân bón','Hàng bao',null,null,null,null,null]]);
+  assert.deepEqual(blank.total.slice(-5), [null,null,null,null,null]);
+  const detail = businessTable(ctx,'sources',false,{group:'Chờ xác nhận',kind:'Phân bón chưa rõ quy cách'});
+  assert.deepEqual(detail.rows,[['NPK','Chờ xác nhận','Phân bón chưa rõ quy cách',1,100,8,108,0]]);
+  assert.deepEqual(detail.total.slice(-5),[1,100,8,108,0]);
+  assert.match(businessCsv(detail,[]),/"NPK";"Chờ xác nhận";"Phân bón chưa rõ quy cách"/);
+  const issued = selectReport(data,'1','issued');
+  assert.deepEqual(businessTable(issued,'groups').total.slice(-5),[2,60,6,66,2.25]);
+  assert.equal(issued.goodsPaths.review,60);
+});
+
+test('two Bravo spellings of one type sum signed values and stale catalogues fall back to original names', () => {
+  const data = fixture();
+  const goods = data.report.months[0].posted.audit.goods;
+  delete goods['Đá'];
+  goods['Ngô Rời'] = {net:105,vat:11,tonQty:2.25,lines:2};
+  goods['Ngô hạt'] = {net:-10,vat:-1,tonQty:null,lines:1};
+  const feed = {group:'Hàng rời',type:'Thức ăn gia súc'};
+  data.goods_catalog = {groups:['Hàng rời'],entries:[
+    {source:'Ngô hạt',...feed}, {source:'Ngô Rời',...feed},
+    {source:'',group:'Chưa xác định mặt hàng',type:'Chưa xác định mặt hàng'},
+  ]};
+  const ctx = selectReport(data,'1','posted');
+  const model = businessTable(ctx,'types',false,{group:'Hàng rời'});
+  assert.deepEqual(model.rows,[['Thức ăn gia súc','Hàng rời',3,95,10,105,2.25]]);
+  assert.equal(ctx.goodsPaths.assigned,95);
+  assert.equal(businessTable(ctx,'sources',false,{group:feed.group,kind:feed.type}).rows.length,2);
+  const incomplete = selectReport(data,'','posted');
+  assert.equal(incomplete.goodsPaths,null);
+  assert.deepEqual(businessTable(incomplete,'groups'),businessTable(incomplete,'goods'));
+});

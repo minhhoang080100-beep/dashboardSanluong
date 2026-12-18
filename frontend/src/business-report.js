@@ -99,6 +99,7 @@ export function selectReport(snapshot, period, mode) {
   const days = months.map((m) => monthLabel(m.month));
   const name = days.length === 1 ? days[0] : days[0] + ' – ' + days.at(-1).slice(-2);
   return {
+    goodsPaths: revenuePaths(snapshot.goods_catalog, audit),
     report, periods, changes, mode, months, stats, audit, period: selected, name: name + '/' + report.year,
     asOf: report.provisionalAsOf || report.asOf,
     net: pull(stats, 'net'), vat: pull(stats, 'vat'), docs: pull(stats, 'docs'), lines: pull(stats, 'lines'),
@@ -159,6 +160,71 @@ function groupGoods(audit) {
     groups.get(key).push(value);
   }
   return [...groups.entries()];
+}
+
+// The server supplies only the paths. Always add the original monthly rows once,
+// for the selected invoice mode, without distributing category adjustments.
+function revenuePaths(catalog, audit) {
+  if (!catalog?.groups?.length || !Array.isArray(catalog.entries)) return null;
+  const pending = new Map(groupGoods(audit));
+  const items = [];
+  for (const {source,group,type} of catalog.entries) {
+    const parts = pending.get(source);
+    if (!parts) continue;
+    if (!group || !type) return null;
+    items.push({source, group, type, parts});
+    pending.delete(source);
+  }
+  // Do not drop a newly introduced label if the server is running older code.
+  if (pending.size) return null;
+  const primary = catalog.groups;
+  const selected = items.filter((i)=>primary.includes(i.group)).flatMap((i)=>i.parts);
+  const review = items.filter((i)=>i.group==='Chờ xác nhận').flatMap((i)=>i.parts);
+  return {
+    items, primary, types: catalog.types || {},
+    assigned: pull(selected, 'net'), assignedLines: pull(selected, 'lines'),
+    review: pull(review, 'net'), reviewLines: pull(review, 'lines'),
+  };
+}
+
+function revenueBreakdown(ctx, view, filter = {}) {
+  const {items,primary,types} = ctx.goodsPaths;
+  const filtered = items.filter((i)=> (!filter.group || i.group === filter.group)
+    && (!filter.kind || i.type === filter.kind));
+  const headers = view==='groups' ? ['Nhóm hàng'] : view==='types'
+    ? ['Loại hàng','Nhóm hàng'] : ['Tên Bravo','Nhóm hàng','Loại hàng'];
+  const buckets = new Map();
+  function add(labels, parts) {
+    const key = JSON.stringify(labels);
+    if (!buckets.has(key)) buckets.set(key,{labels, parts:[]});
+    buckets.get(key).parts.push(...parts);
+  }
+  if (view==='groups') for (const name of primary) add([name], []);
+  if (view==='types') {
+    const groups = new Set([...primary,...filtered.map((i)=>i.group)]);
+    for (const name of groups) {
+      if (filter.group && name!==filter.group) continue;
+      for (const kind of types[name] || []) add([kind,name], []);
+      for (const i of filtered) if (i.group===name) add([i.type,name], i.parts);
+    }
+  } else {
+    for (const {source,group,type,parts} of filtered) {
+      add(view==='groups' ? [group] : [source || 'Chưa xác định mặt hàng',group,type], parts);
+    }
+  }
+  function line(labels, parts) {
+    if (!parts.length) return [...labels,null,null,null,null,null];
+    const net = pull(parts,'net'), vat = pull(parts,'vat');
+    return [...labels,pull(parts,'lines'),net,vat,gross(net,vat),known(parts,(g)=>g.tonQty)];
+  }
+  const rows = [...buckets.values()].map(({labels,parts})=>line(labels,parts));
+  const labels = [filter.group ? 'Cộng phần đang xem' : 'Tổng cộng',...headers.slice(1).map(()=>'')];
+  const total = filter.group ? line(labels,filtered.flatMap((i)=>i.parts))
+    : [...labels,ctx.lines,ctx.net,ctx.vat,gross(ctx.net,ctx.vat),ctx.tons];
+  const scope = filter.group ? 'Tổng chỉ gồm phần đang xem. Thông tin phân loại sau đây áp dụng cho toàn kỳ. ' : '';
+  return table([...headers,'Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'],rows,
+    'Số gốc Bravo, chưa cộng điều chỉnh theo khoản mục. Dấu gạch ngang chỉ số liệu chưa có. '
+    + 'Mỗi dòng chỉ tính một lần. Tấn dịch vụ có thể lặp giữa các công đoạn. '+scope+cargoNote(ctx),total);
 }
 
 function cargoNote({stats, audit, missing, missingLines}) {
@@ -327,11 +393,12 @@ function unitTable({stats, net, vat}) {
     ['Tổng cộng', net, vat, gross(net, vat)]);
 }
 
-export function businessTable(ctx, view, combined = false) {
+export function businessTable(ctx, view, combined = false, filter = {}) {
   if (view === 'invoiceTons' || view === 'monthlyTons') return invoiceTons(ctx, view === 'monthlyTons');
   if (view === 'unitTons') return unitTons(ctx);
   let model;
-  if (view === 'goods') model = goodsTable(ctx);
+  if (['groups','types','sources'].includes(view) && ctx.goodsPaths) model = revenueBreakdown(ctx, view, filter);
+  else if (['goods','groups','types','sources'].includes(view)) model = goodsTable(ctx);
   else if (view === 'missing') model = cargoIssues(ctx);
   else if (view === 'methods') model = cargoMethods(ctx);
   else if (view === 'items' || view === 'months') model = amountRows(ctx, view === 'months', combined);
