@@ -3,6 +3,7 @@ import { ArrowDownToLine, ArrowLeft, ArrowRight, BriefcaseBusiness, ChartNoAxesC
 import { apiRequest } from '../api-client';
 import { readOnlyPreview } from '../preview/preview-mode';
 import { businessCsv, businessSelection, businessTable, invoiceCounts, formatValue as fmt, monthLabel, monthTons, selectReport, signed, sites, workbookPath } from '../business-report';
+import BusinessSpecs from './BusinessSpecs';
 import BusinessInvoices from './BusinessInvoices';
 import BusinessAdjustments from './BusinessAdjustments';
 import './Business.css';
@@ -373,7 +374,7 @@ function initialView(snapshot, user, request) {
   return businessSelection(snapshot, saved?.year===snapshot.report.year ? saved : null);
 }
 
-function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, error, onForbidden}) {
+function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy, onReload, error, onForbidden}) {
   const {report, adjustments, can_manage: manage} = snapshot;
   const [selection,setSelection] = useState(()=>initialView(snapshot,user,initialSelection));
   const allowedTabs=tabs.filter(([id])=>manage || id!=='adjustments');
@@ -382,6 +383,8 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
   const ctx=selectReport(snapshot,selection.month,mode);
   const pending=adjustments.filter((a)=>a.report_id===report.report_id && a.status==='pending' && (!ctx.period||String(a.month)===ctx.period)).length;
   const canLookup=manage && snapshot.can_lookup_invoices===true;
+  const specs=tab==='goods' && ctx.goodsPaths && snapshot.can_edit_specs && !readOnlyPreview;
+  const editing=specs && selection.view==='specs';
   const switchBar=useRef(null);
 
   function navigate(next) {
@@ -407,8 +410,8 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
         {tab!=='adjustments' && <label>Trạng thái hóa đơn <select aria-label="Trạng thái hóa đơn" value={mode} disabled={busy} onChange={(e)=>navigate({mode:e.target.value})}>
           {Object.entries(modeNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}
         </select></label>}
-        <button type="button" disabled={busy} onClick={onReload} aria-label="Tải lại" title="Cập nhật từ Bravo nếu đã đến hạn"><RefreshCw size={16}/><span>Tải lại</span></button>
-        {tab!=='adjustments' && !busy && <WorkbookButton key={[ctx.period,ctx.mode,report.report_id].join(':')} ctx={ctx} onForbidden={onForbidden}/>}
+        <button type="button" disabled={busy} onClick={()=>{if (editing) navigate({view:'groups'}); onReload();}} aria-label="Tải lại" title="Cập nhật từ Bravo nếu đã đến hạn"><RefreshCw size={16}/><span>Tải lại</span></button>
+        {tab!=='adjustments' && !busy && <WorkbookButton key={[ctx.period,ctx.mode,report.report_id,ctx.specRevision].join(':')} ctx={ctx} onForbidden={onForbidden}/>}
       </div>
     </div>
     <p className="biz-print-context">{ctx.name} · {modeNames[ctx.mode]} · {allowedTabs.find(([id])=>id===tab)[1]}</p>
@@ -433,7 +436,15 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
         <button className="biz-link" type="button" onClick={()=>navigate({tab:'revenue'})}>Xem doanh thu <ArrowRight size={15}/></button></div>}
     {tab==='overview' && <Overview ctx={ctx} navigate={navigate} pending={pending} manage={manage}/>}
     {tab==='volume' && <p className="biz-advice">Số tấn trên hóa đơn có thể lặp khi cùng một lô hàng dùng nhiều dịch vụ. Xem sản lượng thông qua trong mục Khai thác.</p>}
-    {tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
+    {specs && !editing && <div className="biz-row spec-entry">
+      <div><strong>{fmt(ctx.goodsPaths.reviewLines)} dòng chờ xác nhận</strong>
+        <p className="biz-note">Bổ sung quy cách theo từng dòng hóa đơn. {fmt(ctx.goodsPaths.supplementedLines)} dòng đã phân nhóm thủ công.</p></div>
+      <button className="biz-accent" type="button" disabled={busy} onClick={()=>navigate({view:'specs'})}>
+        <FilePenLine size={16}/>Bổ sung quy cách</button>
+    </div>}
+    {editing && <BusinessSpecs key={[ctx.period,mode,report.report_id].join(':')} ctx={ctx} ready={snapshot.spec_ready}
+      onClose={()=>navigate({view:'groups'})} onSave={onSaveSpecs} onForbidden={onForbidden} busy={busy}/>}
+    {!editing && tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
       <button type="button" className="biz-attention" onClick={()=>navigate({view:'missing'})}>
         <CircleAlert size={17}/><span>{fmt(ctx.missingLines)} dòng thiếu mặt hàng · Xem theo tháng</span><ArrowRight size={17}/>
       </button>}
@@ -441,7 +452,7 @@ function Workspace({snapshot, user, initialSelection, onSave, busy, onReload, er
       <CircleAlert aria-hidden="true" size={17}/>{ctx.revenueNotes.warning}
     </p>}
     {(tab==='volume' || tab==='revenue') && <Trend ctx={ctx} tab={tab} onSelect={(month)=>navigate({month})}/>}
-    {views[tab] && <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} selection={selection} navigate={navigate} manage={manage} canLookup={canLookup}/>}
+    {!editing && views[tab] && <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} selection={selection} navigate={navigate} manage={manage} canLookup={canLookup}/>}
     {tab==='invoices' && manage && <BusinessInvoices key={[ctx.period,mode,report.report_id,selection.view].join(':')} ctx={ctx}
       enabled={canLookup} onForbidden={onForbidden} missingOnly={selection.view==='missingOnly'}/>}
     {manage && <div hidden={tab!=='adjustments'}><BusinessAdjustments user={user} report={report}
@@ -481,6 +492,25 @@ export default function Business({ user, onBusy, initialSelection }) {
     setSnapshot(null);
     setError(message);
   }
+  async function saveSpecs(payload) {
+    if (readOnlyPreview || busy || !snapshot.can_edit_specs) throw new Error('Hiện chưa thể ghi quy cách.');
+    setBusy(true);
+    onBusy(true);
+    try {
+      const data=await apiRequest('/business/goods/specs',{method:'POST',body:payload});
+      if (data?.report?.report_id!==snapshot.report.report_id || !data.spec_revision || data.saved!==payload.selection.length) {
+        throw new Error('Tải lại báo cáo để kiểm tra kết quả lưu quy cách.');
+      }
+      setSnapshot((old)=>({...old,report:data.report,spec_revision:data.spec_revision}));
+      return data;
+    } catch (e) {
+      if (e.status===403) forbidden(e.message);
+      throw e;
+    } finally {
+      onBusy(false);
+      setBusy(false);
+    }
+  }
   async function save(payload,id) {
     if (readOnlyPreview || busy || !snapshot.can_manage) throw new Error('Hiện chưa thể ghi thay đổi.');
     setBusy(true);
@@ -501,7 +531,7 @@ export default function Business({ user, onBusy, initialSelection }) {
   }
   return <div className="biz-root" aria-busy={busy}>
     {snapshot ? <Workspace key={snapshot.report.year} snapshot={snapshot} user={user} initialSelection={initialSelection}
-      onSave={save} onReload={reload} onForbidden={forbidden} busy={busy} error={error}/> :
+      onSave={save} onSaveSpecs={saveSpecs} onReload={reload} onForbidden={forbidden} busy={busy} error={error}/> :
       error ? <div className="biz-block biz-empty" role="alert"><CircleAlert size={28}/><h2>Chưa tải được báo cáo Kinh doanh</h2>
         <p>{error}</p><button type="button" onClick={reload}>Thử lại</button></div> : <p role="status">Đang tải báo cáo Kinh doanh…</p>}
   </div>;

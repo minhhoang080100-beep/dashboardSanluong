@@ -187,6 +187,11 @@ export function planDeletePayload(plan) {
   return { revision: plan.revision };
 }
 
+export function canGrantBusinessSpec(form) {
+  return ['viewer', 'manager'].includes(form.role)
+    && userTerminals(form).length === Object.keys(MANAGEMENT_TERMINALS).length;
+}
+
 export function buildUserPayload(form) {
   const username = String(form.username || '').trim().toLowerCase();
   const displayName = String(form.display_name || '').trim();
@@ -197,7 +202,9 @@ export function buildUserPayload(form) {
   const terminals = Object.keys(MANAGEMENT_TERMINALS).filter((terminal) => form.terminals?.includes(terminal));
   if (!terminals.length) throw new Error('Chọn ít nhất một xí nghiệp.');
   if (form.plan_permissions !== undefined && (!Array.isArray(form.plan_permissions) || form.plan_permissions.some((permission) => !['create', 'approve'].includes(permission)))) throw new Error('Quyền kế hoạch không hợp lệ.');
+  if (form.business_spec_editor !== undefined && typeof form.business_spec_editor !== 'boolean') throw new Error('Quyền bổ sung quy cách không hợp lệ.');
   return { username, display_name: displayName, role: form.role, terminals,
+    ...(form.business_spec_editor !== undefined ? { business_spec_editor: canGrantBusinessSpec(form) && form.business_spec_editor } : {}),
     ...(form.plan_permissions !== undefined ? { plan_permissions: form.role === 'viewer' ? [] : [...new Set(form.plan_permissions)] } : {}) };
 }
 

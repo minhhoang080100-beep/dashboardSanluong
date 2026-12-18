@@ -73,13 +73,14 @@ def synthetic_invoices(folder):
             line=i, account="51131", category="002", amount=100, tax=8, qty=Decimal("1.25"),
             service=900, service_name=f"Dịch vụ thử {i}", uom="Tấn",
             invoice_number=None if i < 3 else "HD-TEST", matching_reference=int(i < 3),
-            commodity=None if i == 1 else 34, cargo_name=None if i == 1 else "Đá",
+            commodity=None if i == 1 else 34, cargo_name=None if i == 1 else "KALY",
             cargo_source=None, cargo_issue="unmatched" if i == 1 else None,
             document_match=document == ("76543", "QA/26") and i < 3,
         ) for i in (1, 2, 3)]
 
     path = folder / "synthetic.json"
     data = business_refresh._aggregate_sales(sales(), 2026, 1, 1, "07:00 ngày 01/02/2026")
+    data["spec_index"] = business_refresh.build_index(sales())
     path.write_text(json.dumps(data), encoding="utf-8")
     with patch.dict(os.environ, DASHBOARD_BUSINESS_FILE=str(path), BRAVO_SERVER="offline.invalid",
                     BRAVO_USER="mock", BRAVO_PASSWORD="mock"), \
@@ -210,7 +211,9 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
             with page.expect_download(timeout=15000) as event:
                 page.get_by_role("button", name="Xuất Excel", exact=True).click()
             assert event.value.suggested_filename.endswith(".xlsx")
-            assert exports[-1] == {"mode": [mode], "month": [str(month)], "report_id": [report["report_id"]]}
+            params = exports[-1].copy()
+            assert len(params.pop("spec_revision")[0]) == 64
+            assert params == {"mode": [mode], "month": [str(month)], "report_id": [report["report_id"]]}
             with event.value.path().open("rb") as file:
                 book = load_workbook(file, read_only=True, data_only=True)
                 try:
@@ -243,6 +246,51 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
             reader = visit(viewer)
             tab(reader, "Hóa đơn")
             expect(reader.locator(".biz-invoices")).to_have_count(0)
+            tab(reader, "Mặt hàng")
+            expect(reader.locator(".spec-entry")).to_have_count(0)
+            employee = app.state.control_store.create_user(
+                first["user"], username="staff", display_name="Nhân viên mẫu", role="viewer",
+                terminals=["cua_lo", "ben_thuy"], business_spec_editor=True)
+            staff = visit(first_login(app.state.control_store, "staff", employee))
+            tab(staff, "Mặt hàng")
+            staff.get_by_role("button", name="Bổ sung quy cách", exact=True).click()
+            panel = staff.locator(".biz-specs")
+            with patch.object(business_api, "_PAGE_SIZE", 20):
+                panel.get_by_role("button", name="Xem dòng hóa đơn").click()
+                expect(panel.locator("article")).to_have_count(2)
+                for width in (1440, 390, 320):
+                    staff.set_viewport_size({"width":width,"height":960})
+                    panel.scroll_into_view_if_needed()
+                    expect(panel).to_be_visible()
+                    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth")
+                    snapshot(staff, f"quy-cach-{width}")
+                staff.set_viewport_size({"width":1440,"height":960})
+                panel.locator("article input").first.check()
+                panel.locator("article input").last.check()
+                panel.get_by_role("button", name="Bổ sung 2 dòng").click()
+                dialog = staff.locator(".spec-dialog")
+                dialog.locator("select").select_option("bag25")
+                dialog.locator("input").fill("Phiếu giao hàng mẫu")
+                expect(dialog).to_contain_text("Hàng bao")
+                snapshot(staff, "quy-cach-nhap")
+                dialog.get_by_role("button", name="Lưu quy cách").click()
+                expect(panel.locator(".spec-success")).to_contain_text("Đã lưu 2 dòng")
+                expect(panel.locator(".spec-toolbar")).to_contain_text("Không có dòng phù hợp")
+                panel.locator(".spec-filters select").last.select_option("done")
+                panel.get_by_role("button", name="Xem dòng hóa đơn").click()
+                expect(panel.locator("article")).to_have_count(2)
+                panel.locator("summary").first.click()
+                expect(panel.locator("details").first).to_contain_text("Phiếu giao hàng mẫu")
+                panel.get_by_role("button", name="Sửa", exact=True).last.click()
+                dialog.locator("select").select_option("reset")
+                dialog.get_by_role("button", name="Lưu quy cách").click()
+                expect(panel.locator(".spec-success")).to_contain_text("Đã lưu 1 dòng")
+                expect(panel.locator("article")).to_have_count(1)
+                panel.get_by_role("button", name="Về bảng mặt hàng").click()
+                expect(staff.locator(".spec-entry")).to_contain_text("1 dòng chờ xác nhận")
+                expect(staff.locator("tbody tr", has_text="Hàng bao")).to_contain_text("100")
+                workbook(staff, 0, "posted")
+                assert "Hàng bao" in csv(staff)
             browser.close()
             assert not errors, errors
             assert not unexpected, unexpected

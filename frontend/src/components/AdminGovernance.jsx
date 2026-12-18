@@ -7,7 +7,7 @@ import './AdminGovernance.css';
 
 const PERMISSION_LABELS = { create: 'Nhập và sửa kế hoạch', approve: 'Duyệt kế hoạch' };
 const ACTION_LABELS = { user_created: 'Tạo tài khoản', user_updated: 'Cập nhật tài khoản', password_reset: 'Đặt lại mật khẩu' };
-const AUDIT_FIELDS = { display_name: 'Tên hiển thị', username: 'Tên đăng nhập', role: 'Vai trò', terminals: 'Xí nghiệp', plan_permissions: 'Quyền kế hoạch', is_active: 'Trạng thái', must_change_password: 'Đổi mật khẩu khi đăng nhập' };
+const AUDIT_FIELDS = { display_name: 'Tên hiển thị', username: 'Tên đăng nhập', role: 'Vai trò', terminals: 'Xí nghiệp', plan_permissions: 'Quyền kế hoạch', business_spec_editor: 'Bổ sung quy cách mặt hàng', is_active: 'Trạng thái', must_change_password: 'Đổi mật khẩu khi đăng nhập' };
 const PAGE_SIZE = 25;
 const EMPTY_FILTERS = { terminal: '', userId: '', action: '' };
 
@@ -34,6 +34,7 @@ function auditValue(field, value) {
   if (field === 'terminals') return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && Object.hasOwn(MANAGEMENT_TERMINALS, item)).map((item) => MANAGEMENT_TERMINALS[item]).join(', ') || 'Không có' : '—';
   if (field === 'plan_permissions') return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && Object.hasOwn(PERMISSION_LABELS, item)).map((item) => PERMISSION_LABELS[item]).join(', ') || 'Không có' : '—';
   if (field === 'is_active') return value === true ? 'Đang hoạt động' : value === false ? 'Đã khóa' : '—';
+  if (field === 'business_spec_editor') return value === true ? 'Được cấp' : 'Không cấp';
   if (field === 'must_change_password') return value === true ? 'Bắt buộc' : value === false ? 'Không yêu cầu' : '—';
   return typeof value === 'string' ? value : '—';
 }

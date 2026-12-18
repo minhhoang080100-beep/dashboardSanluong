@@ -290,13 +290,35 @@ def _ledger(ledger):
         _text(issue[3], 512)
 
 
+def _spec_index(index, months):
+    # Private membership proofs only. Never accept invoice numbers, notes or extra fields.
+    _check(isinstance(index, dict) and index.keys() <= {str(m["month"]) for m in months})
+    seen = set()
+    for m in months:
+        names = index.get(str(m["month"]), {})
+        _check(isinstance(names, dict))
+        for name, block in names.items():
+            _fields(block, "keys tons")
+            keys, counts = block["keys"], block["tons"]
+            _check(name and isinstance(keys, list) and len(keys) == m["posted"]["audit"]["goods"][name]["lines"])
+            _check(isinstance(counts, list) and len(counts) == 2)
+            for key in keys:
+                _check(isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key) and key not in seen)
+                seen.add(key)
+            for mode, count in zip(("posted", "issued"), counts):
+                item = m[mode]["audit"]["goods"].get(name, {})
+                _integer(count, 0)
+                _check(count <= item.get("lines", 0) and bool(count) == (item.get("tonQty") is not None))
+            _check(counts[1] <= counts[0])
+
+
 def parse_report(payload: bytes) -> dict:
     """Validate before using a private aggregate or replacing a last known good file."""
     _check(0 < len(payload) <= MAX_BYTES)
     try:
         report = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=_object)
         native = report.get("source") == "bravo"
-        _fields(report, "year asOf labels months", "source" if native else "provisional provisionalAsOf")
+        _fields(report, "year asOf labels months", "source spec_index" if native else "provisional provisionalAsOf")
         year, months, codes = report["year"], report["months"], report["labels"].keys()
         _integer(year, 1000)
         _check(year <= 9999 and codes and isinstance(months, list) and 1 <= len(months) <= 12)
@@ -353,6 +375,8 @@ def parse_report(payload: bytes) -> dict:
             _diagnostics(month["diag"], number)
             if "ledger" in month:
                 _ledger(month["ledger"])
+        if "spec_index" in report:
+            _spec_index(report["spec_index"], months)
         return report
     except (ValueError, TypeError, AttributeError, OverflowError, RecursionError, KeyError):
         raise ValueError("Dữ liệu báo cáo kinh doanh không đúng mẫu hoặc không cân đối.") from None
@@ -386,6 +410,8 @@ def load_report() -> dict:
         with path.open("rb") as handle:
             report = parse_report(handle.read(MAX_BYTES + 1))
         canonical = {k: report[k] for k in ("year", "labels", "months")}
+        if "spec_index" in report:
+            canonical["spec_index"] = report["spec_index"]
         report["report_id"] = report_digest(canonical)
         return report
     except FileNotFoundError:

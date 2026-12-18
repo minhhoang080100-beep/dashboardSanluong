@@ -503,3 +503,194 @@ def test_invoice_disabled_sql_fault_and_busy_are_safe(api, invoices, monkeypatch
     monkeypatch.setattr(business_api, "read_invoice_period", fail)
     response = lookup()
     assert response.status_code == 503 and "private" not in response.text and "private" not in caplog.text
+
+
+SPECS = "/api/business/goods/specs"
+SPEC_SEARCH = SPECS + "/search"
+
+
+@pytest.fixture
+def spec_data(api, invoices, monkeypatch):
+    """One two-line issued bill, plus an unissued line of the same cargo in February."""
+    from datetime import datetime
+    import json
+
+    from backend import business_data, business_refresh
+
+    first = invoices.rows[-2]._replace(cargo_name="KALY", subtotal=135, vat=11, gross=146)
+    invoices.rows[-2:-1] = [first, first._replace(line=101, amount=35, tax=3, uom="Lần", service=901)]
+    invoices.rows[-1] = invoices.rows[-1]._replace(cargo_name="KALY")
+    monkeypatch.setattr(business_api, "load_report", business_data.load_report)
+
+    def refresh():
+        report = business_refresh._read_year(datetime(2026, 2, 2))
+        business_data.report_path().write_text(json.dumps(report), encoding="utf-8")
+        return business_data.load_report()
+
+    report = refresh()
+    invoices.calls.clear()
+    admin = api.headers["admin"]
+    snapshot = api.client.get(REPORT, headers=admin).json()
+    assert snapshot["can_edit_specs"] and snapshot["spec_ready"]
+    assert "spec_index" not in snapshot["report"]
+    query = dict(report_id=report["report_id"], spec_revision=snapshot["spec_revision"], month=1, source="KALY")
+    return SimpleNamespace(report=report, refresh=refresh, query=query, admin=admin)
+
+
+def _spec_lines(api, data, **changes):
+    response = api.client.post(SPEC_SEARCH, headers=data.admin, json={**data.query, **changes})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert "private-out-of-scope" not in response.text and "fingerprint" not in response.text
+    return response.json()["lines"]
+
+
+def _spec_update(data, *lines, option="bag25", **changes):
+    selection = [dict(key=row["key"], version=row["version"]) for row in lines]
+    return dict(report_id=data.query["report_id"], selection=selection, option=option, **changes)
+
+
+def test_spec_editor_can_classify_without_invoice_or_adjustment_privileges(api, spec_data, invoices, monkeypatch):
+    client, headers = api.client, api.headers
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(api.ids["viewer"]))
+    assert not client.get(REPORT, headers=headers["viewer"]).json()["can_edit_specs"]
+    for url, body in ((SPEC_SEARCH, spec_data.query), (SPECS, _spec_update(spec_data, dict(key=KEY, version=0)))):
+        assert client.post(url, json=body).status_code == 401
+        for role in ("scoped", "viewer", "manager", "local"):
+            assert client.post(url, headers=headers[role], json=body).status_code == 403
+    assert not invoices.calls
+
+    store = client.app.state.control_store
+    with store._db(write=True) as db:
+        employee = store._insert_user(db, "staff", "Kinh doanh", "viewer", ["cua_lo", "ben_thuy"],
+                                      "synthetic-account", business_spec_editor=True)
+        db.execute("UPDATE users SET must_change_password=0 WHERE id=?", (employee["id"],))
+        row = db.execute("SELECT * FROM users WHERE id=?", (employee["id"],)).fetchone()
+        staff = {"Authorization": "Bearer " + store._session(db, row)["token"]}
+    report = client.get(REPORT, headers=staff).json()
+    assert report["can_edit_specs"] and not report["can_manage"] and not report["can_lookup_invoices"]
+    assert client.post(INVOICES, headers=staff, json=invoices.body).status_code == 403
+    assert client.post(PROPOSALS, headers=staff, json=PROPOSAL).status_code == 403
+    found = client.post(SPEC_SEARCH, headers=staff, json=spec_data.query).json()
+    assert "bag25" in {item["code"] for item in found["options"]["KALY"]}
+    update = _spec_update(spec_data, *found["lines"], note="private-note")
+    saved = client.post(SPECS, headers=staff, json=update)
+    assert saved.status_code == 200 and saved.json()["saved"] == 2
+    assert saved.headers["cache-control"] == "no-store"
+    result = client.get(REPORT, headers=headers["viewer"])
+    assert "private-note" not in result.text and "spec_index" not in result.text
+    assert result.json()["report"] == saved.json()["report"]
+    assert client.patch(f"/api/users/{employee['id']}", headers=headers["admin"],
+                        json={"business_spec_editor": False}).status_code == 200
+    assert client.post(SPECS, headers=staff, json=update).status_code == 401
+
+
+def test_spec_splits_only_selected_invoice_line_and_pins_workbook(api, spec_data, invoices):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    first, other = _spec_lines(api, spec_data, number="21")
+    assert first["number"] == other["number"] and first["key"] != other["key"]
+    original = spec_data.report
+    before = len(invoices.calls)
+    saved = api.client.post(SPECS, headers=spec_data.admin,
+                            json=_spec_update(spec_data, first, month=1, view={"source": "KALY"})).json()
+    assert len(invoices.calls) == before + 1
+    assert saved["result"]["spec_revision"] == saved["spec_revision"]
+    assert saved["result"]["lines"] == [other]
+    assert saved["saved"] == 1 and saved["spec_revision"] != spec_data.query["spec_revision"]
+    assert saved["report"]["months"][1] == original["months"][1]
+    for mode in ("posted", "issued"):
+        current = saved["report"]["months"][0][mode].copy()
+        assert current.pop("goods_splits") == {"KALY": [
+            dict(group="Hàng bao", type="Phân bón", lines=1, net=100, vat=8, tonQty=1.25),
+            dict(group="Chờ xác nhận", type="Phân bón chưa rõ quy cách", lines=1, net=35, vat=3, tonQty=None),
+        ]}
+        assert current == original["months"][0][mode]
+    assert business_api.load_report() == original
+    export = f"/api/business/export?report_id={original['report_id']}&month=1&spec_revision="
+    stale = api.client.get(export + spec_data.query["spec_revision"], headers=spec_data.admin)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "GOODS_SPEC_CHANGED"
+    file = api.client.get(export + saved["spec_revision"], headers=spec_data.admin)
+    assert file.status_code == 200
+    sheet = load_workbook(BytesIO(file.content))["DT mặt hàng"]
+    assert [(r[0], r[4]) for r in sheet.values if r[2] == "KALY"] == [("Hàng bao", 100), ("Chờ xác nhận", 35)]
+
+
+def test_spec_note_reset_history_and_concurrent_edits(api, spec_data):
+    admin = spec_data.admin
+    first, line = _spec_lines(api, spec_data)
+    original = _spec_update(spec_data, line)
+    note = api.client.post(SPECS, headers=admin, json=dict(original, option="note", note="  kiểm tra  ")).json()
+    assert note["report"]["months"] == spec_data.report["months"]
+    assert api.client.post(SPEC_SEARCH, headers=admin, json=spec_data.query).status_code == 409
+    # A stale second line must roll back the otherwise valid first edit in the batch.
+    batch = _spec_update(spec_data, first, line)
+    assert api.client.post(SPECS, headers=api.headers["second"], json=batch).status_code == 409
+    unchanged, pending = _spec_lines(api, spec_data, spec_revision=note["spec_revision"])
+    assert pending["option"] == "note" and unchanged == first
+    assert _spec_lines(api, spec_data, spec_revision=note["spec_revision"], state="noted") == [pending]
+    saved = api.client.post(SPECS, headers=api.headers["second"], json=_spec_update(spec_data, pending)).json()
+    done, = _spec_lines(api, spec_data, spec_revision=saved["spec_revision"], state="done")
+    assert done["option"] == "bag25" and done["version"] > pending["version"]
+    reset = api.client.post(SPECS, headers=admin, json=_spec_update(spec_data, done, option="reset")).json()
+    assert reset["report"]["months"] == spec_data.report["months"]
+    _, row = _spec_lines(api, spec_data, spec_revision=reset["spec_revision"])
+    assert row["option"] == "" and len(row["history"]) == 3
+    assert [event["by"] for event in row["history"]] == ["private-admin", "private-second", "private-admin"]
+    assert row["history"][-1]["note"] == "kiểm tra"
+
+
+def test_spec_updates_reject_forgery_mixed_sources_and_out_of_scope_selection(api, spec_data):
+    first, _ = _spec_lines(api, spec_data)
+    ore = _spec_lines(api, spec_data, source="Quặng")[0]
+    february, = _spec_lines(api, spec_data, month=2)
+    assert _spec_lines(api, spec_data, month=2, mode="issued") == []
+    assert _spec_lines(api, spec_data, source="Gỗ viên nén") == []
+    valid = _spec_update(spec_data, first)
+    for body in (dict(valid, net=999, note="private-note"), dict(valid, option="note", note=" "),
+                 dict(valid, selection=[dict(valid["selection"][0], vat=999)]), dict(valid, option="iron"),
+                 _spec_update(spec_data, ore)):
+        res = api.client.post(SPECS, headers=spec_data.admin, json=body)
+        assert res.status_code == 422 and "private-note" not in res.text
+    for body in (_spec_update(spec_data, first, ore), _spec_update(spec_data, first, first),
+                 _spec_update(spec_data, february, month=1), _spec_update(spec_data, february, mode="issued"),
+                 dict(valid, report_id=KEY), dict(valid, selection=[dict(key=KEY, version=0)])):
+        assert api.client.post(SPECS, headers=spec_data.admin, json=body).status_code == 409
+    assert _spec_lines(api, spec_data)[0] == first
+
+
+def test_spec_revalidates_fingerprint_even_if_invoice_totals_do_not_change(api, spec_data, invoices):
+    first, second = _spec_lines(api, spec_data)
+    saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, first)).json()
+    update = _spec_update(spec_data, second)
+    for index in (-3, -2):
+        invoices.rows[index] = invoices.rows[index]._replace(invoice_number="REN-21")
+    conflict = api.client.post(SPECS, headers=spec_data.admin, json=update)
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "GOODS_SPEC_CHANGED"
+    fresh = spec_data.refresh()
+    assert fresh["months"] == spec_data.report["months"] and fresh["report_id"] != update["report_id"]
+    assert api.client.post(SPECS, headers=spec_data.admin, json=update).status_code == 409
+    shown = api.client.get(REPORT, headers=spec_data.admin).json()
+    assert shown["report"]["months"] == fresh["months"]
+    row, _ = _spec_lines(api, spec_data, report_id=fresh["report_id"], spec_revision=saved["spec_revision"])
+    assert row["changed"] and row["history"][0]["previous_source"] and not row["option"]
+
+
+def test_spec_unissued_bulk_and_issued_bags_survive_unrelated_refresh(api, spec_data, invoices):
+    first, second = _spec_lines(api, spec_data)
+    feb, = _spec_lines(api, spec_data, month=2)
+    for line, option in ((first, "bulk"), (second, "bag50"), (feb, "bulk")):
+        saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, line, option=option))
+        assert saved.status_code == 200
+    invoices.rows[6] = invoices.rows[6]._replace(invoice_number="OTHER-123")
+    updated = spec_data.refresh()
+    assert updated["report_id"] != spec_data.query["report_id"]
+    report = api.client.get(REPORT, headers=spec_data.admin).json()["report"]
+    jan, feb = report["months"]
+    for mode in ("posted", "issued"):
+        parts = jan[mode]["goods_splits"]["KALY"]
+        assert [(v["group"], v["net"], v["tonQty"]) for v in parts] == [
+            ("Hàng rời", 100, 1.25), ("Hàng bao", 35, None),
+        ]
+    assert feb["posted"]["goods_splits"]["KALY"][0]["net"] == 100
+    assert "goods_splits" not in feb["issued"]

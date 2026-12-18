@@ -92,6 +92,7 @@ class UserBody(InputModel):
     terminals: list[Terminal] = Field(min_length=1, max_length=2)
     password: SecretStr | None = Field(default=None, min_length=12, max_length=1024)
     plan_permissions: list[Literal['create', 'approve']] | None = Field(default=None, max_length=2)
+    business_spec_editor: bool = Field(default=False, strict=True)
 
 
 class UserUpdate(InputModel):
@@ -100,6 +101,7 @@ class UserUpdate(InputModel):
     terminals: list[Terminal] | None = Field(default=None, min_length=1, max_length=2)
     is_active: bool | None = None
     plan_permissions: list[Literal['create', 'approve']] | None = Field(default=None, max_length=2)
+    business_spec_editor: bool = Field(default=False, strict=True)
 
 
 class PlanMilestone(InputModel):
@@ -168,11 +170,11 @@ class IssueBody(InputModel):
 
 
 def business_reader(user):
-    """Optional read access is tied to immutable user IDs in this control store."""
+    """Spec editors can also read reports. The legacy ID list grants read access only."""
     readers = {value.strip() for value in os.getenv("DASHBOARD_BUSINESS_READER_IDS", "").split(",")}
     return (user.get("role") in {"manager", "viewer"}
             and {"cua_lo", "ben_thuy"}.issubset(user.get("terminals", []))
-            and str(user["id"]) in readers)
+            and (user.get("business_spec_editor") is True or str(user["id"]) in readers))
 
 
 def _session(session):

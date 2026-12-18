@@ -60,7 +60,8 @@ def test_full_year_ignores_excel_and_reloads_all_months(source):
     assert queries == [((2026, 3), dict(first_month=1, trust_certificate=False,
                                         unattended=True, timeout_seconds=18))]
     assert data["source"] == "bravo" and data["asOf"] == "07:30 ngày 01/03/2026"
-    assert set(data) == {"year", "asOf", "labels", "months", "source", "report_id"}
+    assert set(data) == {"year", "asOf", "labels", "months", "source", "report_id", "spec_index"}
+    assert data["spec_index"]["1"]["Đá"]["tons"] == [1, 1]
     assert [m["month"] for m in data["months"]] == [1, 2, 3]
     assert [m["issued"]["docs"] for m in data["months"]] == [1, 1, 0]
     for month in data["months"]:
@@ -79,6 +80,23 @@ def test_full_year_ignores_excel_and_reloads_all_months(source):
     payload["months"][0]["posted"]["audit"]["goods"]["Đá"]["tonByUnit"]["bt"] = 0.1
     with pytest.raises(ValueError):
         parse_report(json.dumps(payload).encode())
+
+
+def test_spec_index_bootstraps_once_and_rejects_raw_identifiers(source):
+    file, queries = source
+    data, _ = live.refresh_if_due(load_report())
+    original = json.loads(file.read_bytes())
+    old = dict(original)
+    old.pop("spec_index")
+    file.write_text(json.dumps(old), encoding="utf8")
+    assert live.refresh_if_due(load_report()) == (data, "updated")
+    assert live.refresh_if_due(load_report()) == (data, "current")
+    assert len(queries) == 2
+    for changes in ({"keys": ["private-document"]}, {"tons": [1, 2]}, {"number": "5"}):
+        bad = deepcopy(original)
+        bad["spec_index"]["1"]["Đá"].update(changes)
+        with pytest.raises(ValueError):
+            parse_report(json.dumps(bad).encode())
 
 
 def test_signed_tax_and_invoice_statuses_survive_native_projection(source, monkeypatch):

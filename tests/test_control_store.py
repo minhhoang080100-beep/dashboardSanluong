@@ -25,6 +25,26 @@ def account(store, admin, role="viewer", terminals=None, username="reader"):
     return store.change_password(first["token"], created["temporary_password"], PASSWORD)
 
 
+def test_spec_grants_migrate_closed_and_require_full_admin_scope(state):
+    store, admin, _, _ = state
+    scoped = account(store, admin, role="admin", username="localadmin")["user"]
+    session = account(store, admin, terminals=["cua_lo", "ben_thuy"])
+    uid = session["user"]["id"]
+    with sqlite3.connect(store.path) as db:
+        db.execute("ALTER TABLE users DROP COLUMN business_spec_editor")
+    migrated = ControlStore(store.path, clock=store.clock)
+    assert not migrated.authenticate(session["token"])["business_spec_editor"]
+    with pytest.raises(ControlError) as error:
+        migrated.update_user(scoped, uid, business_spec_editor=True)
+    assert error.value.code == "TERMINAL_FORBIDDEN"
+    migrated.update_user(admin, uid, business_spec_editor=True)
+    reopened = ControlStore(store.path, clock=store.clock)
+    with reopened._db() as db:
+        assert reopened._actor(db, session["user"])["business_spec_editor"] is True
+    assert not reopened.update_user(admin, uid, role="admin")["business_spec_editor"]
+    assert not reopened.update_user(admin, uid, role="viewer")["business_spec_editor"]
+
+
 def plan(terminal="cua_lo", **overrides):
     return {"terminal": terminal, "period_type": "month", "month": "2026-09", "metric": "tonnage",
             "amount": "123.456789", "reference": "Approved internal planning document", "note": "", **overrides}

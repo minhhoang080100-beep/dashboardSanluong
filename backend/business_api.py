@@ -9,6 +9,7 @@ from fastapi.routing import APIRoute
 from pydantic import Field, model_validator
 
 if __package__:
+    from . import business_specs as specs
     from . import business_adjustments as adjustments
     from .business_data import load_report, report_digest
     from .business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
@@ -19,6 +20,7 @@ if __package__:
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
 else:
+    import business_specs as specs
     import business_adjustments as adjustments
     from business_data import load_report, report_digest
     from business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
@@ -76,6 +78,38 @@ class _InvoiceRoute(APIRoute):
                 raise ControlError(422, "INVALID_INVOICE_SEARCH", "Thông tin tra cứu không hợp lệ.") from None
 
         return handler
+
+
+class SpecPeriod(ReportInput):
+    month: int = Field(default=0, strict=True, ge=0, le=12)
+    mode: Literal["posted", "issued"] = "posted"
+
+
+class SpecFilters(InputModel):
+    source: str = Field(default="", max_length=256)
+    state: Literal["pending", "noted", "done", "all"] = "pending"
+    number: str = Field(default="", max_length=50, pattern=r"^[A-Za-z0-9._/-]*$")
+    page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
+
+
+class SpecSearch(SpecPeriod, SpecFilters):
+    spec_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SpecLine(InputModel):
+    key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version: int = Field(ge=0, strict=True)
+
+
+class SpecUpdate(SpecPeriod):
+    selection: list[SpecLine] = Field(min_length=1, max_length=20)
+    option: str = Field(min_length=1, max_length=32)
+    note: str = Field(default="", max_length=300)
+    view: SpecFilters | None = None
+
+
+def _spec_editor(user=Depends(require_user)):
+    return specs.require_editor(user)
 
 
 class Proposal(ReportInput):
@@ -141,7 +175,10 @@ def business_report(user=Depends(_reader), store=Depends(get_store)):
     scope = tuple(_month_keys(report).values())
     changes = ([dict(item, report_id=key) for item in adjustments.list_adjustments(store, user, scope)] if manage
                else [dict(item, status="approved") for item in adjustments.approved_amounts(store, scope)])
-    return {"report": report, "can_manage": manage, "adjustments": changes,
+    public, revision = specs.project(store, report)
+    return {"report": public, "can_manage": manage, "adjustments": changes,
+            "can_edit_specs": specs.editor(user), "spec_revision": revision,
+            "spec_ready": "spec_index" in report and can_lookup_invoices(report),
             "goods_catalog": goods_catalog(report),
             "can_lookup_invoices": manage and can_lookup_invoices(report),
             "refresh_status": refresh_status}
@@ -197,16 +234,59 @@ def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manag
 router.add_api_route("/invoices/search", search_invoices, methods=["POST"], route_class_override=_InvoiceRoute)
 
 
+def _spec_request(body, response, user, store):
+    response.headers["Cache-Control"] = "no-store"
+    if not _lookup_slot.acquire(blocking=False):
+        raise ControlError(429, "INVOICE_LOOKUP_BUSY", "Đang tra cứu Bravo. Vui lòng thử lại sau ít giây.")
+    try:
+        report = _current(body.report_id)
+        try:
+            rows = read_invoice_period(report, body.month)
+            verified = specs.verified_rows(report, rows, body.month, body.mode)
+        except ControlError:
+            raise
+        except Exception:
+            raise ControlError(503, "INVOICE_LOOKUP_UNAVAILABLE",
+                               "Chưa kiểm tra được chi tiết từ Bravo. Vui lòng thử lại.") from None
+        _current(body.report_id)
+        if isinstance(body, SpecSearch):
+            return specs.page(store, user, report["year"], verified, body, _PAGE_SIZE, body.spec_revision)
+        saved = specs.save(store, user, report["year"], verified, body)
+        public, revision = specs.project(store, report)
+        # Reuse this request's verified rows for the next page, avoiding another annual SQL read.
+        result = specs.page(store, user, report["year"], verified, body.view, _PAGE_SIZE) if body.view else None
+        return dict(saved=saved, report=public, spec_revision=revision, result=result)
+    finally:
+        _lookup_slot.release()
+
+
+def search_specs(body: SpecSearch, response: Response, user=Depends(_spec_editor), store=Depends(get_store)):
+    return _spec_request(body, response, user, store)
+
+
+def save_specs(body: SpecUpdate, response: Response, user=Depends(_spec_editor), store=Depends(get_store)):
+    return _spec_request(body, response, user, store)
+
+
+router.add_api_route("/goods/specs/search", search_specs, methods=["POST"], route_class_override=_InvoiceRoute)
+router.add_api_route("/goods/specs", save_specs, methods=["POST"], route_class_override=_InvoiceRoute)
+
+
 @router.get("/export")
 def export_business(report_id: str = Query(pattern=r"^[a-f0-9]{64}$"),
                     mode: Literal["posted", "issued"] = "posted",
-                    month: int = Query(default=0, ge=0, le=12), user=Depends(_reader)):
+                    month: int = Query(default=0, ge=0, le=12), user=Depends(_reader),
+                    spec_revision: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+                    store=Depends(get_store)):
     """Export exactly the source data being viewed, without a second SQL read."""
     report = _current(report_id)
     if month and month not in {m["month"] for m in report["months"]}:
         raise ControlError(422, "BUSINESS_INVALID_PERIOD", "Chưa có số liệu tháng đã chọn.")
     filename = f'Bravo-{report["year"]}-{month:02d}-{mode}.xlsx' if month else f'Bravo-{report["year"]}-{mode}.xlsx'
-    return Response(export_report(report, mode, month),
+    public, revision = specs.project(store, report)
+    if spec_revision is not None and revision != spec_revision:
+        raise ControlError(409, "GOODS_SPEC_CHANGED", "Quy cách đã thay đổi. Tải lại báo cáo trước khi xuất Excel.")
+    return Response(export_report(public, mode, month),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
 

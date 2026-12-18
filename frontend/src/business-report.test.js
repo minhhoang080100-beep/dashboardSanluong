@@ -344,6 +344,10 @@ test('workbook export is pinned to the selected mode, month and report', () => {
   const key=snapshot.report.report_id;
   assert.equal(workbookPath(selectReport(snapshot, '', 'posted')), '/business/export?mode=posted&month=0&report_id='+key);
   assert.equal(workbookPath(selectReport(snapshot, '2', 'issued')), '/business/export?mode=issued&month=2&report_id='+key);
+  snapshot.spec_revision = 'c'.repeat(64);
+  const ctx = selectReport(snapshot, '2', 'issued');
+  assert.equal(ctx.specRevision, snapshot.spec_revision);
+  assert.equal(workbookPath(ctx), '/business/export?mode=issued&month=2&report_id='+key+'&spec_revision='+snapshot.spec_revision);
 });
 
 test('Vietnamese display distinguishes zero from unknown and shows signed differences', () => {
@@ -421,7 +425,7 @@ test('invoice overview counts blanks only among issued documents and keeps missi
   }
 });
 
-test('business groups reconcile once, keep template blanks, and drill down without redistributing changes', () => {
+function goodsFixture() {
   const data = fixture();
   data.goods_catalog = {
     groups: ['Hàng rời','Hàng bao','Hàng container','Hàng sắt thép','Hàng khác'],
@@ -432,6 +436,11 @@ test('business groups reconcile once, keep template blanks, and drill down witho
       {source:'',group:'Chưa xác định mặt hàng',type:'Chưa xác định mặt hàng'},
     ],
   };
+  return data;
+}
+
+test('business groups reconcile once, keep template blanks, and drill down without redistributing changes', () => {
+  const data = goodsFixture();
   const ctx = selectReport(data,'','posted');
   assert.equal(ctx.goodsPaths.review, 295);
   assert.equal(ctx.goodsPaths.assigned, 0);
@@ -454,6 +463,67 @@ test('business groups reconcile once, keep template blanks, and drill down witho
   const issued = selectReport(data,'1','issued');
   assert.deepEqual(businessTable(issued,'groups').total.slice(-5),[2,60,6,66,2.25]);
   assert.equal(issued.goodsPaths.review,60);
+});
+
+test('supplemented paths replace only their source, period and invoice mode, retaining pending amounts', () => {
+  const data = goodsFixture();
+  const [jan, feb] = data.report.months;
+  const stone = {group:'Hàng rời',type:'Đá trắng'};
+  const bag = {group:'Hàng bao',type:'Phân bón'};
+  jan.posted.goods_splits = {'Đá':[
+    {...stone,lines:2,net:60,vat:6,tonQty:2.25},
+    {group:'Chờ xác nhận',type:'Đá',lines:1,net:35,vat:4,tonQty:null},
+  ]};
+  jan.issued.goods_splits = {'Đá':[{...stone,...jan.issued.audit.goods['Đá']}]};
+  feb.posted.goods_splits = {NPK:[{...bag,...feb.posted.audit.goods.NPK}]};
+  const original = structuredClone(data);
+  const ctx = selectReport(data,'','posted');
+  const {supplementedLines,reviewLines,review,assigned,assignedLines} = ctx.goodsPaths;
+  assert.deepEqual([supplementedLines,reviewLines,review,assigned,assignedLines],[3,2,135,160,3]);
+  for (const view of ['groups','types','sources']) {
+    const table = businessTable(ctx,view);
+    assert.deepEqual(table.total.slice(-5),[6,300,26,326,2.25]);
+    for (const [i,value] of table.total.slice(-5).entries()) {
+      assert.equal(table.rows.reduce((sum,row)=>sum+(row.at(i-5)??0),0),value);
+    }
+    assert.match(table.note,/3 dòng đã được bổ sung quy cách/);
+  }
+  const groups = businessTable(ctx,'groups');
+  assert.deepEqual(groups.rows[0],['Hàng rời',2,60,6,66,2.25]);
+  assert.deepEqual(groups.rows[1],['Hàng bao',1,100,8,108,0]);
+  assert.deepEqual(groups.rows[5],['Chờ xác nhận',2,135,11,146,null]);
+  const resolved = businessTable(ctx,'types',false,{group:'Hàng bao'});
+  assert.deepEqual(resolved.rows,[['Phân bón','Hàng bao',1,100,8,108,0]]);
+  assert.deepEqual(resolved.total.slice(-5),[1,100,8,108,0]);
+  const pending = businessTable(ctx,'sources',false,{group:'Chờ xác nhận',kind:'Đá'});
+  assert.deepEqual(pending.rows,[['Đá','Chờ xác nhận','Đá',2,135,11,146,null]]);
+  assert.deepEqual(pending.total.slice(-5),[2,135,11,146,null]);
+  const csv = businessCsv(businessTable(ctx,'sources'),[]);
+  assert.match(csv,/"Đá";"Hàng rời";"Đá trắng";2;60;6;66;2,25/);
+  assert.match(csv,/"Đá";"Chờ xác nhận";"Đá";2;135;11;146;\r\n/);
+  assert.match(csv,/3 dòng đã được bổ sung quy cách/);
+  const issued = selectReport(data,'1','issued');
+  assert.equal(issued.goodsPaths.reviewLines,0);
+  assert.equal(issued.goodsPaths.supplementedLines,2);
+  const untouched = selectReport(data,'2','issued');
+  assert.equal(untouched.goodsPaths.reviewLines,2);
+  assert.equal(untouched.goodsPaths.supplementedLines,0);
+  assert.doesNotMatch(businessTable(untouched,'groups').note,/bổ sung quy cách/);
+  assert.deepEqual(businessTable(ctx,'invoiceTons').rows,[['Đá',2.25],['NPK',0]]);
+  assert.deepEqual(data,original);
+});
+
+test('an incomplete split falls back to the original Bravo totals', () => {
+  const data = goodsFixture();
+  data.report.months[0].posted.goods_splits = {'Đá':[
+    {group:'Hàng rời',type:'Đá trắng',lines:2,net:60,vat:6,tonQty:2.25},
+  ]};
+  const ctx = selectReport(data,'','posted');
+  assert.equal(ctx.goodsPaths,null);
+  assert.deepEqual(businessTable(ctx,'groups'),businessTable(ctx,'goods'));
+  const feb = data.report.months[1].posted;
+  feb.goods_splits = {NPK:[{group:'Hàng bao',type:'Phân bón',...feb.audit.goods.NPK,tonQty:null}]};
+  assert.equal(selectReport(data,'2','posted').goodsPaths,null);
 });
 
 test('two Bravo spellings of one type sum signed values and stale catalogues fall back to original names', () => {

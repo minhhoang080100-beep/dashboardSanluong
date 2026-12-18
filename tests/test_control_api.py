@@ -75,6 +75,62 @@ def test_login_uses_generic_errors_and_throttles(api):
     assert "incorrect-password" not in str([response.json() for response in failures])
 
 
+@pytest.mark.parametrize("role", ["viewer", "manager"])
+def test_spec_editor_is_explicit_scoped_logged_and_revocable(api, role, monkeypatch):
+    client, store, created = api
+    headers = login_and_change(client, created)
+    monkeypatch.delenv("DASHBOARD_BUSINESS_READER_IDS", raising=False)
+    body = {"username": "worker", "display_name": "Kinh doanh", "role": role,
+            "terminals": ["cua_lo", "ben_thuy"], "business_spec_editor": True}
+    result = client.post("/api/users", headers=headers, json=body)
+    assert result.status_code == 201 and result.json()["user"]["business_spec_editor"] is True
+    uid = result.json()["user"]["id"]
+    url = f"/api/users/{uid}"
+    employee = login_and_change(client, result.json())
+    me = client.get("/api/auth/me", headers=employee).json()
+    assert me["business_reader"] is True and me["business_spec_editor"] is True
+    with store._db() as db:
+        assert store._actor(db, me)["business_spec_editor"] is True
+    assert client.patch(url, headers=employee, json={"business_spec_editor": True}).status_code == 403
+    renamed = client.patch(url, headers=headers, json={"display_name": "Nhân viên"})
+    assert renamed.json()["business_spec_editor"] is True
+    assert client.get("/api/auth/me", headers=employee).status_code == 200
+    revoked = client.patch(url, headers=headers, json={"business_spec_editor": False})
+    assert revoked.json()["business_spec_editor"] is False
+    assert client.get("/api/auth/me", headers=employee).status_code == 401
+    with store._db() as db:
+        assert store._actor(db, me)["business_spec_editor"] is False
+    events = client.get(f"/api/admin/events?user_id={uid}", headers=headers).json()["items"]
+    assert events[0]["before"]["business_spec_editor"] and not events[0]["after"]["business_spec_editor"]
+    assert events[-1]["after"]["business_spec_editor"]
+    login = client.post("/api/auth/login", json={"username": body["username"], "password": PASSWORD}).json()
+    assert not login["user"].get("business_reader")
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(uid))
+    token = {"Authorization": "Bearer " + login["token"]}
+    reader = client.get("/api/auth/me", headers=token).json()
+    assert reader["business_reader"] and not reader["business_spec_editor"]
+    assert client.patch(url, headers=headers, json={"business_spec_editor": True}).json()["business_spec_editor"]
+    assert client.get("/api/auth/me", headers=token).status_code == 401
+    for terminals in (["cua_lo"], body["terminals"]):
+        assert not client.patch(url, headers=headers, json={"terminals": terminals}).json()["business_spec_editor"]
+
+
+def test_spec_grants_reject_partial_scope_admin_and_non_boolean_inputs(api):
+    client, _, created = api
+    headers = login_and_change(client, created)
+    body = {"username": "employee", "display_name": "Nhân viên", "role": "viewer",
+            "terminals": ["cua_lo", "ben_thuy"]}
+    result = client.post("/api/users", headers=headers, json=body).json()
+    assert result["user"]["business_spec_editor"] is False
+    url = f"/api/users/{result['user']['id']}"
+    for invalid in ({"business_spec_editor": True, "terminals": ["cua_lo"]},
+                    {"business_spec_editor": True, "role": "admin"},
+                    {"business_spec_editor": "false"}, {"business_spec_editor": 1}, {"business_spec_editor": None}):
+        assert client.patch(url, headers=headers, json=invalid).status_code == 422
+        new = {**body, "username": "invalid", **invalid}
+        assert client.post("/api/users", headers=headers, json=new).status_code == 422
+
+
 def test_extra_fields_cannot_assign_roles_or_browser_snapshot_totals(api):
     client, _, created = api
     headers = login_and_change(client, created)

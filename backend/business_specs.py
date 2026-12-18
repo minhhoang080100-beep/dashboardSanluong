@@ -1,0 +1,271 @@
+"""Line-specific commercial classifications. Bravo and the original totals stay read-only."""
+from collections import defaultdict
+from decimal import Decimal
+from math import isclose
+
+if __package__:
+    from .bravo.invoices import _invoice_number
+    from .bravo.model import ACCOUNTS, dong, is_published
+    from .bravo.reconcile import _number
+    from .bravo.tonnage import normalize_unit
+    from .business_data import report_digest
+    from .business_goods import BAG, BULK, OTHER, PENDING, classify_goods
+    from .control_store import ControlError, require_scope, _iso
+else:
+    from bravo.invoices import _invoice_number
+    from bravo.model import ACCOUNTS, dong, is_published
+    from bravo.reconcile import _number
+    from bravo.tonnage import normalize_unit
+    from business_data import report_digest
+    from business_goods import BAG, BULK, OTHER, PENDING, classify_goods
+    from control_store import ControlError, require_scope, _iso
+
+
+# Explicit choices only. A note by itself never moves revenue out of review.
+_FERTILIZER = {
+    "bulk": ("Rời", BULK, "Phân bón rời"),
+    **{key: (name, BAG, "Phân bón") for key, name in (
+        ("bag20", "Bao 20 kg"), ("bag25", "Bao 25 kg"), ("bag50", "Bao 50 kg"),
+        ("jumbo", "Bao Jumbo"), ("sling", "Bao Sling / Siling"), ("packet", "Bịch"),
+        ("bag", "Bao khác hoặc chưa rõ trọng lượng"),
+    )},
+}
+_NOTE = "Ghi thêm thông tin, vẫn chờ xác nhận"
+_RESET = "Đưa về chờ xác nhận"
+
+
+def choices(source):
+    group, kind = classify_goods(source)
+    if group != PENDING:
+        return {}
+    if kind == "Phân bón chưa rõ quy cách":
+        return _FERTILIZER
+    if kind == "Quặng":
+        return {"iron": ("Quặng sắt", BULK, "Quặng sắt")}
+    if kind.startswith("Đá"):
+        return {"white": ("Đá trắng", BULK, "Đá trắng")}
+    if kind == "Gỗ":
+        return {"log": ("Gỗ tròn", OTHER, "Gỗ tròn"), "bundle": ("Gỗ kiện", OTHER, "Gỗ kiện"),
+                "pellets": ("Gỗ viên nén", BULK, "Gỗ viên nén")}
+    return {}
+
+
+def editor(user):
+    return user.get("role") == "admin" or (
+        user.get("role") in ("manager", "viewer") and user.get("business_spec_editor") is True)
+
+
+def require_editor(user):
+    require_scope(user, "all")
+    if not editor(user):
+        raise ControlError(403, "GOODS_SPEC_FORBIDDEN", "Bạn chưa có quyền bổ sung quy cách mặt hàng.")
+    return user
+
+
+def _pending(rows):
+    for r in rows:
+        source = (r.cargo_name or "").strip() if r.commodity is not None else ""
+        unit = ACCOUNTS.get((r.account or "").strip())
+        if (not unit or getattr(r, "cargo_source", None) == "service"
+                or classify_goods(source)[0] != PENDING):
+            continue
+        key = report_digest(["Bravo-HD", r.booked.year, str(r.doc), str(r.line)])
+        qty = str(Decimal(str(r.qty))) if r.qty is not None else None
+        uom = (r.uom or "").strip()
+        # Changes in a label, invoice, amount, service, status or quantity invalidate this line only.
+        fingerprint = report_digest([
+            key, r.booked.isoformat(), str(getattr(r, "invoice_number", None)), r.invoice_status,
+            r.account, r.category, str(r.service), r.service_name, str(r.commodity), source,
+            getattr(r, "cargo_source", None), qty, uom, dong(r.amount), dong(r.tax),
+        ])
+        yield r, dict(line_key=key, fingerprint=fingerprint, source=source,
+                      year=r.booked.year, month=r.booked.month, issued=is_published(r.invoice_status),
+                      net=dong(r.amount), vat=dong(r.tax), tons=qty if normalize_unit(uom) == "tấn" else None)
+
+
+def build_index(rows):
+    """Only fingerprints and known tonne counts go into the private aggregate."""
+    return _index(_pending(rows))
+
+
+def _index(pending):
+    index = {}
+    for _, item in pending:
+        block = index.setdefault(str(item["month"]), {}).setdefault(item["source"], {"keys": [], "tons": [0, 0]})
+        block["keys"].append(item["fingerprint"])
+        if item["tons"] is not None:
+            block["tons"][0] += 1
+            block["tons"][1] += int(item["issued"])
+    return index
+
+
+def _latest(db, year):
+    rows = db.execute("""
+        SELECT * FROM business_goods_specs WHERE id IN (
+            SELECT max(id) FROM business_goods_specs WHERE year=? GROUP BY line_key
+        ) ORDER BY id
+    """, (year,))
+    return {r["line_key"]: r for r in rows}
+
+
+def _revision(latest):
+    return report_digest([r["id"] for r in latest.values()])
+
+
+def _conflict():
+    raise ControlError(409, "GOODS_SPEC_CHANGED",
+                       "Thông tin mặt hàng đã thay đổi. Tải lại báo cáo và kiểm tra dòng trước khi lưu.")
+
+
+def _split(source, original, items, count):
+    # Subtract only verified lines, once, and preserve a missing tonne value vs a real zero.
+    rest = {k: original[k] for k in ("lines", "net", "vat")}
+    tons = Decimal(str(original["tonQty"] or 0))
+    buckets = {}
+    for item in items:
+        _, group, kind = choices(source)[item["option"]]
+        part = buckets.setdefault((group, kind), dict(group=group, type=kind, lines=0, net=0, vat=0, tonQty=None))
+        for key, value in (("lines", 1), ("net", item["net"]), ("vat", item["vat"])):
+            part[key] += value
+            rest[key] -= value
+        if item["tons"] is not None:
+            quantity = Decimal(item["tons"])
+            count -= 1
+            tons -= quantity
+            part["tonQty"] = (part["tonQty"] or Decimal(0)) + quantity
+    if (not 0 <= count <= rest["lines"] or (not rest["lines"] and (rest["net"] or rest["vat"]))
+            or (not count and not isclose(float(tons), 0, abs_tol=1e-7))):
+        _conflict()
+    if rest["lines"]:
+        group, kind = classify_goods(source)
+        buckets[group, kind] = dict(**rest, group=group, type=kind, tonQty=tons if count else None)
+    return [dict(part, tonQty=None if part["tonQty"] is None else float(part["tonQty"]))
+            for part in buckets.values()]
+
+
+def project(store, report):
+    """Add only aggregate splits to the public projection. No SQL Server read or source mutation."""
+    public = dict(report)
+    index = public.pop("spec_index", {})
+    with store._db() as db:
+        latest = _latest(db, report["year"])
+    revision = _revision(latest)
+    if not latest or not index:
+        return public, revision
+    verified = {key for names in index.values() for block in names.values() for key in block["keys"]}
+    active = defaultdict(list)
+    for item in latest.values():
+        if item["fingerprint"] not in verified or item["option"] not in choices(item["source"]):
+            continue
+        for mode in (("posted", "issued") if item["issued"] else ("posted",)):
+            active[item["month"], mode, item["source"]].append(item)
+    public["months"] = []
+    for m in report["months"]:
+        copy = dict(m)
+        for i, mode in enumerate(("posted", "issued")):
+            parts = {}
+            for name, block in index.get(str(m["month"]), {}).items():
+                items = active.get((m["month"], mode, name))
+                if items:
+                    parts[name] = _split(name, m[mode]["audit"]["goods"][name], items, block["tons"][i])
+            if parts:
+                copy[mode] = dict(m[mode], goods_splits=parts)
+        public["months"].append(copy)
+    return public, revision
+
+
+def verified_rows(report, rows, month, mode):
+    # Recheck identities even if two equal-value invoices have been swapped.
+    if "spec_index" not in report:
+        raise ControlError(409, "GOODS_INDEX_MISSING",
+                           "Cần cập nhật báo cáo từ Bravo trước khi bổ sung quy cách.")
+    index = {m: block for m, block in report["spec_index"].items() if not month or int(m) == month}
+    pending = list(_pending(rows))
+    if _index(pending) != index:
+        _conflict()
+    return [(r, item) for r, item in pending if mode == "posted" or item["issued"]]
+
+
+def _event(entry, fingerprint):
+    kind = choices(entry["source"]).get(entry["option"])
+    return dict(label=kind[0] if kind else (_NOTE if entry["option"] == "note" else _RESET),
+                note=entry["note"], by=entry["created_by_name"], at=_iso(entry["created_at"]),
+                previous_source=entry["fingerprint"] != fingerprint)
+
+
+def page(store, user, year, rows, body, size, expected=None):
+    wanted = _number(body.number)
+    entries, total, options = [], 0, {}
+    with store._db() as db:
+        db.execute("BEGIN")
+        require_editor(store._actor(db, user))
+        latest = _latest(db, year)
+        revision = _revision(latest)
+        if expected is not None and expected != revision:
+            _conflict()
+        for r, item in sorted(rows, key=lambda pair: pair[0].booked, reverse=True):
+            name = item["source"]
+            if body.source and body.source != name:
+                continue
+            number = _invoice_number(r)
+            if wanted and _number(number) != wanted:
+                continue
+            key = item["line_key"]
+            entry = latest.get(key)
+            changed = entry is not None and entry["fingerprint"] != item["fingerprint"]
+            option = entry["option"] if entry and not changed else ""
+            available = choices(name)
+            resolved = option in available
+            if ((body.state == "pending" and resolved) or (body.state == "done" and not resolved)
+                    or (body.state == "noted" and option != "note")):
+                continue
+            total += 1
+            if not (body.page - 1) * size < total <= body.page * size:
+                continue
+            options[name] = [dict(code=k, label=v[0], group=v[1], type=v[2]) for k, v in available.items()]
+            history = [_event(e, item["fingerprint"]) for e in db.execute(
+                """SELECT * FROM business_goods_specs WHERE year=? AND line_key=? ORDER BY id DESC LIMIT 5""",
+                (year, key))]
+            entries.append(dict(
+                key=key, version=entry["id"] if entry else 0, source=name, number=number,
+                date=r.booked.strftime("%Y-%m-%d"), unit=ACCOUNTS[r.account.strip()],
+                service=(r.service_name or "").strip(), quantity=float(r.qty) if r.qty is not None else None,
+                uom=(r.uom or "").strip(), net=item["net"], history=history,
+                option=option if resolved or option == "note" else "", changed=changed,
+            ))
+    return dict(page=body.page, pages=(total + size - 1) // size, total=total,
+                lines=entries, options=options, spec_revision=revision)
+
+
+def save(store, user, year, rows, body):
+    selected = {item.key: item.version for item in body.selection}
+    targets = [item for _, item in rows if item["line_key"] in selected]
+    if len(targets) != len(body.selection) or len({item["source"] for item in targets}) != 1:
+        _conflict()
+    source = targets[0]["source"]
+    note = body.note.strip()
+    if body.option not in (*choices(source), "reset", "note") or not note.isprintable() or (
+            body.option == "note" and not note):
+        raise ControlError(422, "INVALID_GOODS_SPEC", "Chọn quy cách phù hợp hoặc ghi rõ thông tin cần bổ sung.")
+    with store._db(write=True) as db:
+        actor = require_editor(store._actor(db, user))
+        latest = _latest(db, year)
+        for item in targets:
+            key = item["line_key"]
+            previous = latest.get(key)
+            if (previous["id"] if previous else 0) != selected[key]:
+                _conflict()
+            if body.option == "reset" and (not previous or previous["option"] == "reset"
+                                          or previous["fingerprint"] != item["fingerprint"]):
+                _conflict()
+            db.execute("""
+                INSERT INTO business_goods_specs (
+                    year, month, line_key, fingerprint, source, issued, net, vat, tons, option, note,
+                    created_by, created_by_name, created_at
+                ) VALUES (
+                    :year, :month, :line_key, :fingerprint, :source, :issued, :net, :vat, :tons, :option, :note,
+                    :actor, :name, :now
+                )
+            """, dict(item, option=body.option, note=note, actor=actor["id"],
+                      name=actor["display_name"], now=store.clock()))
+    return len(targets)

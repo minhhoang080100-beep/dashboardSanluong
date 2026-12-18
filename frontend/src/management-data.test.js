@@ -187,6 +187,18 @@ test('new users need an explicit role and terminal scope; passwords are generate
   for (const change of [{ username: 'a' }, { display_name: '' }, { display_name: 'a'.repeat(161) }, { role: 'owner' }, { terminals: [] }]) assert.throws(() => buildUserPayload({ ...form, ...change }));
 });
 
+test('business specification grants require explicit selection and both terminals', () => {
+  const base = { username: 'staff', display_name: 'Kinh doanh', terminals: ['cua_lo', 'ben_thuy'] };
+  for (const role of ['viewer', 'manager']) {
+    const form = { ...base, role, business_spec_editor: true };
+    assert.equal(buildUserPayload(form).business_spec_editor, true);
+    assert.equal(buildUserPayload({ ...form, business_spec_editor: false }).business_spec_editor, false);
+    assert.equal(buildUserPayload({ ...form, terminals: ['cua_lo', 'cua_lo'] }).business_spec_editor, false);
+    assert.equal(buildUserPayload({ ...form, role: 'admin' }).business_spec_editor, false);
+    assert.throws(() => buildUserPayload({ ...form, business_spec_editor: 'false' }));
+  }
+});
+
 test('list contracts fail visibly and query parameters retain scope safely', () => {
   assert.throws(() => validatedItems({ rows: [] }));
   assert.deepEqual(validatedItems({ items: [] }), []);

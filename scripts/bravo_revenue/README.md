@@ -44,6 +44,20 @@ Danh mục dùng chung trong `backend/business_goods.py` áp dụng cho báo cá
 - Chờ xác nhận gồm các tên đã có trên báo cáo nhưng chưa đủ căn cứ xếp nhóm, kể cả tên mới chưa khai báo. Chưa xác định mặt hàng dành cho dòng thiếu tên. Dịch vụ và thu nhập khác có dòng riêng để đối chiếu tổng.
 - Danh mục TOS là căn cứ xây dựng quy tắc. Không tự ghép hóa đơn với chuyến tàu để suy ra tên hoặc quy cách hàng.
 
+### Bổ sung quy cách theo dòng hóa đơn
+
+Trong **Quản trị → Tài khoản và phân quyền → Sửa quyền**, quản trị viên phụ trách cả hai xí nghiệp chọn **Quyền Kinh doanh → Bổ sung quy cách mặt hàng** cho nhân viên có phạm vi Cửa Lò và Bến Thủy. Nhân viên đăng nhập lại sau khi đổi quyền. Quyền này bao gồm xem báo cáo Kinh doanh và xử lý các dòng chờ xác nhận. Quyền tra cứu toàn bộ hóa đơn và điều chỉnh doanh thu vẫn dành cho quản trị viên. Các tài khoản chỉ xem giữ nguyên quyền.
+
+1. Vào **Kinh doanh → Mặt hàng → Bổ sung quy cách**. Chọn kỳ và trạng thái hóa đơn. Có thể lọc thêm theo tên Bravo và số hóa đơn. Bấm **Xem dòng hóa đơn**.
+2. Kiểm tra ngày, số hóa đơn, xí nghiệp, dịch vụ, số lượng và tiền trước VAT. Bấm **Bổ sung** trên một dòng hoặc đánh dấu các dòng cùng tên và cùng quy cách trên trang rồi bấm **Bổ sung … dòng**. Mỗi lần tối đa 20 dòng.
+3. Chọn quy cách theo chứng từ. Ví dụ, KALY bao 25 kg vào **Hàng bao → Phân bón**, KALY rời vào **Hàng rời → Phân bón rời**. Chỉ chọn Đá trắng hoặc Quặng sắt khi có căn cứ. Nếu chưa đủ thông tin hoặc chưa có loại phù hợp, chọn **Chỉ ghi chú, chờ xác nhận** và ghi thông tin đã biết. Tránh ghi thông tin cá nhân vào ghi chú.
+4. Bấm **Lưu quy cách**. Phân nhóm có hiệu lực ngay trên bảng mặt hàng, CSV và trang Excel **DT mặt hàng**. Hóa đơn đã phát hành được cập nhật ở cả hai chế độ. Các dòng khác cùng tên, số tiền, VAT và tấn dịch vụ gốc giữ nguyên. Dòng thiếu hẳn tên hàng vẫn ở mục **Chưa xác định**.
+5. Để sửa, chọn **Đã phân nhóm** hoặc **Tất cả**, tra cứu lại và chọn **Sửa**. Có thể hủy bổ sung để đưa dòng về chờ xác nhận. Bấm **Lịch sử** để xem tối đa 5 lần gần nhất. Nếu có người sửa trước hoặc nguồn đã thay đổi, tải lại báo cáo và tra cứu lại trước khi lưu.
+
+Tính năng cần kết nối Bravo để kiểm tra dòng lúc tra cứu và lưu. Khi bật tự cập nhật, lần đọc đầu tiên sau nâng cấp bổ sung dấu kiểm tra một chiều cho từng dòng chờ xác nhận và số dòng có tấn trong tệp nội bộ. Các dấu này không trả về trình duyệt. SQLite quản trị lưu lịch sử bổ sung, người thao tác và phần giá trị của dòng cần phân bổ, không ghi số hóa đơn hay mã chứng từ Bravo vào bảng bổ sung. Dữ liệu này cần được sao lưu cùng cơ sở dữ liệu quản trị và tệp tổng hợp.
+
+Nếu Bravo tạm ngắt, có thể xem và xuất bản tổng hợp gần nhất cùng các quy cách đã khớp. Mỗi lần cập nhật sẽ đối chiếu lại từng dòng. Nếu thông tin nguồn của dòng thay đổi, quy cách cũ ngừng áp dụng cho dòng đó. Hệ thống chỉ cho ghi bổ sung trong dashboard và không sửa hóa đơn Bravo.
+
 ### Tra cứu hóa đơn chưa xác định mặt hàng
 
 Quản trị viên có quyền ở cả hai xí nghiệp chọn tháng và mở bảng chưa xác định mặt hàng, sau đó bấm **Tra cứu … dòng hóa đơn**. Bảng chi tiết lấy xí nghiệp theo tài khoản của từng dòng, kể cả khi một chứng từ có nhiều xí nghiệp.

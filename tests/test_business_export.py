@@ -168,6 +168,40 @@ def test_goods_revenue_respects_month_and_issued_filter(report):
     assert [c.value for c in empty[6][3:]] == [0, 0, 0, 0, None]
 
 
+def test_goods_splits_replace_one_source_per_mode_and_month(report):
+    first, second = report["months"]
+    first["posted"] = stats({"002": {"cl": [600, 48]}}, {
+        "KALY": goods(2.125, {"cl": 2.125}, net=600, vat=48, lines=3),
+    })
+    second["posted"] = stats({"002": {"bt": [-50, -4]}}, {
+        "KALY": goods(None, {}, net=-50, vat=-4),
+    })
+    first["issued"] = deepcopy(first["posted"])
+    original = workbook(report)
+    first["posted"]["goods_splits"] = {"KALY": [
+        dict(group="Hàng rời", type="Phân bón rời", lines=1, net=100, vat=8, tonQty=0),
+        dict(group="Hàng bao", type="Phân bón", lines=1, net=300, vat=24, tonQty=2.125),
+        dict(group="Chờ xác nhận", type="Phân bón chưa rõ quy cách", lines=1, net=200, vat=16, tonQty=None),
+    ]}
+    before = deepcopy(report)
+    book = workbook(report)
+    assert report == before
+    for sheet in book.worksheets[:-1]:
+        assert list(sheet.values) == list(original[sheet.title].values)
+    sheet = book["DT mặt hàng"]
+    assert "bổ sung quy cách" in sheet["A4"].value
+    assert [c.value for c in sheet[6][3:]] == [4, 550, 44, 594, 2.125]
+    assert [row for row in sheet.values if row[2] == "KALY"] == [
+        ("Hàng rời", "Phân bón rời", "KALY", 1, 100, 8, 108, 0),
+        ("Hàng bao", "Phân bón", "KALY", 1, 300, 24, 324, 2.125),
+        ("Chờ xác nhận", "Phân bón chưa rõ quy cách", "KALY", 2, 150, 12, 162, None),
+    ]
+    for other in (workbook(report, month=2), workbook(report, mode="issued")):
+        sheet = other["DT mặt hàng"]
+        assert "bổ sung quy cách" not in sheet["A4"].value
+        assert [row[0] for row in sheet.values if row[2] == "KALY"] == ["Chờ xác nhận"]
+
+
 def _alerts(sheet):
     return [c.value for c in sheet["A"] if c.fill.fgColor.rgb.endswith("FFF2D8")]
 

@@ -7,6 +7,7 @@ import time
 
 if __package__:
     from .business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
+    from .business_specs import build_index
     from .business_files import RefreshError, report_lock, save
     from .bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from .bravo.reconcile import reconcile
@@ -14,6 +15,7 @@ if __package__:
     from .control_store import ControlError
 else:
     from business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
+    from business_specs import build_index
     from business_files import RefreshError, report_lock, save
     from bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from bravo.reconcile import reconcile
@@ -90,7 +92,10 @@ def _read_year(now):
     rows = read_sales(now.year, now.month, first_month=1, unattended=True,
                       trust_certificate=_trust_bravo_certificate(),
                       timeout_seconds=18)
-    return _aggregate_sales(rows, now.year, 1, now.month, now.strftime(TIME_FORMAT))
+    result = _aggregate_sales(rows, now.year, 1, now.month, now.strftime(TIME_FORMAT))
+    if result:
+        result["spec_index"] = build_index(rows)
+    return result
 
 
 def can_lookup_invoices(report):
@@ -166,7 +171,7 @@ def refresh_if_due(base):
             raise ValueError("Cấu hình cập nhật không đúng.")
         if base and base["year"] > now.year:
             return base, "failed"
-        if base and base["year"] == now.year and _current_format(base):
+        if base and base["year"] == now.year and _current_format(base) and "spec_index" in base:
             last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
             if last <= now < last + timedelta(minutes=interval):
                 return base, "current"

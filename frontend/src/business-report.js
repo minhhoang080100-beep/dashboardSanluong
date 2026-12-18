@@ -99,7 +99,8 @@ export function selectReport(snapshot, period, mode) {
   const days = months.map((m) => monthLabel(m.month));
   const name = days.length === 1 ? days[0] : days[0] + ' – ' + days.at(-1).slice(-2);
   return {
-    goodsPaths: revenuePaths(snapshot.goods_catalog, audit),
+    goodsPaths: revenuePaths(snapshot.goods_catalog, stats),
+    specRevision: snapshot.spec_revision,
     report, periods, changes, mode, months, stats, audit, period: selected, name: name + '/' + report.year,
     asOf: report.provisionalAsOf || report.asOf,
     net: pull(stats, 'net'), vat: pull(stats, 'vat'), docs: pull(stats, 'docs'), lines: pull(stats, 'lines'),
@@ -162,33 +163,59 @@ function groupGoods(audit) {
   return [...groups.entries()];
 }
 
-// The server supplies only the paths. Always add the original monthly rows once,
-// for the selected invoice mode, without distributing category adjustments.
-function revenuePaths(catalog, audit) {
+function validSplit(parts, original) {
+  if (!Array.isArray(parts) || !parts.length || parts.some((p) => !p?.group || !p.type)) return false;
+  if (['lines','net','vat'].some((key) => pull(parts,key) !== original[key])) return false;
+  const tons = known(parts, (p) => p.tonQty);
+  return original.tonQty == null ? tons === null : tons !== null && Math.abs(tons - original.tonQty) < 0.001;
+}
+
+// A split replaces one name for one month and invoice mode. The source audit
+// remains intact for all the other reports, including the service quantities.
+function revenuePaths(catalog, stats) {
   if (!catalog?.groups?.length || !Array.isArray(catalog.entries)) return null;
-  const pending = new Map(groupGoods(audit));
+  const pending = new Set(stats.flatMap((s) => Object.keys(s.audit.goods)));
+  const primary = catalog.groups;
   const items = [];
+  let supplementedLines = 0;
   for (const {source,group,type} of catalog.entries) {
-    const parts = pending.get(source);
-    if (!parts) continue;
+    if (!pending.delete(source)) continue;
     if (!group || !type) return null;
-    items.push({source, group, type, parts});
-    pending.delete(source);
+    const paths = new Map();
+    function add(group, type, part) {
+      const key = JSON.stringify([group, type]);
+      if (!paths.has(key)) paths.set(key, {source, group, type, parts: []});
+      paths.get(key).parts.push(part);
+    }
+    for (const {audit, goods_splits: splits} of stats) {
+      if (!Object.hasOwn(audit.goods, source)) continue;
+      const original = audit.goods[source];
+      if (!splits || !Object.hasOwn(splits, source)) {
+        add(group, type, original);
+        continue;
+      }
+      const parts = splits[source];
+      if (!validSplit(parts, original)) return null;
+      for (const part of parts) {
+        add(part.group, part.type, part);
+        if (primary.includes(part.group)) supplementedLines += part.lines;
+      }
+    }
+    items.push(...paths.values());
   }
   // Do not drop a newly introduced label if the server is running older code.
   if (pending.size) return null;
-  const primary = catalog.groups;
   const selected = items.filter((i)=>primary.includes(i.group)).flatMap((i)=>i.parts);
   const review = items.filter((i)=>i.group==='Chờ xác nhận').flatMap((i)=>i.parts);
   return {
-    items, primary, types: catalog.types || {},
+    items, primary, types: catalog.types || {}, supplementedLines,
     assigned: pull(selected, 'net'), assignedLines: pull(selected, 'lines'),
     review: pull(review, 'net'), reviewLines: pull(review, 'lines'),
   };
 }
 
 function revenueBreakdown(ctx, view, filter = {}) {
-  const {items,primary,types} = ctx.goodsPaths;
+  const {items,primary,types,supplementedLines} = ctx.goodsPaths;
   const filtered = items.filter((i)=> (!filter.group || i.group === filter.group)
     && (!filter.kind || i.type === filter.kind));
   const headers = view==='groups' ? ['Nhóm hàng'] : view==='types'
@@ -222,9 +249,11 @@ function revenueBreakdown(ctx, view, filter = {}) {
   const total = filter.group ? line(labels,filtered.flatMap((i)=>i.parts))
     : [...labels,ctx.lines,ctx.net,ctx.vat,gross(ctx.net,ctx.vat),ctx.tons];
   const scope = filter.group ? 'Tổng chỉ gồm phần đang xem. Thông tin phân loại sau đây áp dụng cho toàn kỳ. ' : '';
+  const supplemented = supplementedLines
+    ? formatValue(supplementedLines) + ' dòng đã được bổ sung quy cách trong kỳ. ' : '';
   return table([...headers,'Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'],rows,
     'Số gốc Bravo, chưa cộng điều chỉnh theo khoản mục. Dấu gạch ngang chỉ số liệu chưa có. '
-    + 'Mỗi dòng chỉ tính một lần. Tấn dịch vụ có thể lặp giữa các công đoạn. '+scope+cargoNote(ctx),total);
+    + 'Mỗi dòng chỉ tính một lần. Tấn dịch vụ có thể lặp giữa các công đoạn. '+scope+supplemented+cargoNote(ctx),total);
 }
 
 function cargoNote({stats, audit, missing, missingLines}) {
@@ -409,8 +438,9 @@ export function businessTable(ctx, view, combined = false, filter = {}) {
   return {...model, warning: ctx.revenueNotes.warning};
 }
 
-export function workbookPath({mode, period, report}) {
+export function workbookPath({mode, period, report, specRevision}) {
   const query = new URLSearchParams({mode, month: period || '0', report_id: report.report_id});
+  if (specRevision) query.set('spec_revision',specRevision);
   return '/business/export?' + query.toString();
 }
 

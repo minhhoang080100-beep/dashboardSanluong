@@ -134,6 +134,15 @@ def require_admin(user: dict):
     return user
 
 
+def _spec_grant(role, terminals, value, *, explicit=True):
+    """Reject invalid grants, and drop inherited ones when the user loses scope."""
+    eligible = role in {"viewer", "manager"} and TERMINALS <= set(terminals)
+    if type(value) is not bool or (explicit and value and not eligible):
+        raise ControlError(422, "INVALID_SPEC_PERMISSION",
+                           "Chỉ cấp quyền bổ sung quy cách cho người xem hoặc quản lý có đủ hai xí nghiệp.")
+    return eligible and value
+
+
 def plan_permissions(role, value=None):
     if value is None:
         return ['approve', 'create'] if role in {'admin', 'manager'} else []
@@ -380,6 +389,19 @@ class ControlStore:
                     BEGIN SELECT RAISE(ABORT, 'Issue history is append only'); END;
                 CREATE TRIGGER IF NOT EXISTS issue_events_no_delete BEFORE DELETE ON issue_events
                     BEGIN SELECT RAISE(ABORT, 'Issue history is append only'); END;
+                CREATE TABLE IF NOT EXISTS business_goods_specs (
+                    id INTEGER PRIMARY KEY, year INTEGER NOT NULL, month INTEGER NOT NULL,
+                    line_key TEXT NOT NULL, fingerprint TEXT NOT NULL, source TEXT NOT NULL,
+                    issued INTEGER NOT NULL, net INTEGER NOT NULL, vat INTEGER NOT NULL, tons TEXT,
+                    option TEXT NOT NULL, note TEXT NOT NULL,
+                    created_by INTEGER NOT NULL REFERENCES users(id), created_by_name TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS business_spec_line ON business_goods_specs(year,line_key,id);
+                CREATE TRIGGER IF NOT EXISTS business_specs_no_update BEFORE UPDATE ON business_goods_specs
+                    BEGIN SELECT RAISE(ABORT, 'Keep goods specification history'); END;
+                CREATE TRIGGER IF NOT EXISTS business_specs_no_delete BEFORE DELETE ON business_goods_specs
+                    BEGIN SELECT RAISE(ABORT, 'Keep goods specification history'); END;
                 CREATE TABLE IF NOT EXISTS business_adjustments (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL,
                     month INTEGER NOT NULL CHECK(month BETWEEN 1 AND 12), category TEXT NOT NULL,
@@ -417,9 +439,12 @@ class ControlStore:
             # Serialize schema inspection/additions across concurrent workers.
             db.execute('BEGIN IMMEDIATE')
             user_columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
+            # NULL preserves legacy role defaults without changing sessions or passwords.
             if 'plan_permissions' not in user_columns:
                 db.execute('ALTER TABLE users ADD COLUMN plan_permissions TEXT')
-            # NULL preserves legacy role defaults without changing sessions or passwords.
+            if 'business_spec_editor' not in user_columns:
+                db.execute('ALTER TABLE users ADD COLUMN business_spec_editor INTEGER NOT NULL DEFAULT 0 '
+                           'CHECK(business_spec_editor IN (0,1))')
             existing_columns = {row['name'] for row in db.execute('PRAGMA table_info(plans)')}
             for name, declaration in {'revision': 'INTEGER NOT NULL DEFAULT 1', 'updated_by': 'INTEGER REFERENCES users(id)',
                                       'updated_at': 'REAL', 'cancelled_by': 'INTEGER REFERENCES users(id)', 'cancelled_at': 'REAL',
@@ -478,8 +503,10 @@ class ControlStore:
 
     @staticmethod
     def _public(row):
+        terminals = json.loads(row["terminals"])
         return {"id": row["id"], "username": row["username"], "display_name": row["display_name"],
-                "role": row["role"], "terminals": json.loads(row["terminals"]),
+                "role": row["role"], "terminals": terminals,
+                "business_spec_editor": _spec_grant(row["role"], terminals, row["business_spec_editor"] == 1, explicit=False),
                 "plan_permissions": plan_permissions(row['role'], json.loads(row['plan_permissions']) if row['plan_permissions'] is not None else None),
                 "is_active": bool(row["is_active"]), "must_change_password": bool(row["must_change_password"])}
 
@@ -519,16 +546,20 @@ class ControlStore:
             user = self._insert_user(db, *values, encoded)
         return {"user": user, "temporary_password": temporary}
 
-    def _insert_user(self, db, username, display_name, role, terminals, encoded, permissions=None):
+    def _insert_user(self, db, username, display_name, role, terminals, encoded, permissions=None, business_spec_editor=False):
         now = self.clock()
+        editor = _spec_grant(role, terminals, business_spec_editor)
         try:
-            cursor = db.execute("INSERT INTO users(username,display_name,role,terminals,password_hash,created_at,updated_at,plan_permissions) VALUES(?,?,?,?,?,?,?,?)",
-                                (username, display_name, role, _json(terminals), encoded, now, now, _json(plan_permissions(role, permissions))))
+            cursor = db.execute("""INSERT INTO users(username,display_name,role,terminals,password_hash,
+                                   created_at,updated_at,plan_permissions,business_spec_editor) VALUES(?,?,?,?,?,?,?,?,?)""",
+                                (username, display_name, role, _json(terminals), encoded, now, now,
+                                 _json(plan_permissions(role, permissions)), editor))
         except sqlite3.IntegrityError:
             raise ControlError(409, "USERNAME_EXISTS", "Tên đăng nhập đã tồn tại.") from None
         return self._public(db.execute("SELECT * FROM users WHERE id=?", (cursor.lastrowid,)).fetchone())
 
-    def create_user(self, actor, *, username, display_name, role, terminals, password=None, plan_permissions=None):
+    def create_user(self, actor, *, username, display_name, role, terminals, password=None, plan_permissions=None,
+                    business_spec_editor=False):
         require_admin(actor)
         values = self._user_values(username, display_name, role, terminals)
         temporary = password if password is not None else secrets.token_urlsafe(24)
@@ -537,7 +568,7 @@ class ControlStore:
             actor = self._actor(db, actor, admin=True)
             if not set(values[3]) <= set(actor["terminals"]):
                 raise ControlError(403, "TERMINAL_FORBIDDEN", "Không được cấp phạm vi cảng ngoài quyền của mình.")
-            user = self._insert_user(db, *values, encoded, plan_permissions)
+            user = self._insert_user(db, *values, encoded, plan_permissions, business_spec_editor)
             self._admin_event(db, actor, 'user_created', None, user)
         return {"user": user, "temporary_password": temporary}
 
@@ -547,7 +578,8 @@ class ControlStore:
             return {"items": [self._public(row) for row in db.execute("SELECT * FROM users ORDER BY username")]}
 
     def update_user(self, actor, user_id, **changes):
-        if not changes or not set(changes) <= {"display_name", "role", "terminals", "is_active", "plan_permissions"}:
+        if not changes or not set(changes) <= {"display_name", "role", "terminals", "is_active", "plan_permissions",
+                                              "business_spec_editor"}:
             raise ControlError(422, "INVALID_USER_UPDATE", "Thông tin cập nhật không hợp lệ.")
         if 'plan_permissions' in changes and changes['plan_permissions'] is None:
             raise ControlError(422, 'INVALID_PLAN_PERMISSIONS', 'Quyền kế hoạch phải là danh sách, có thể để rỗng.')
@@ -562,6 +594,7 @@ class ControlStore:
             new = {**old_user, **changes}
             _, name, role, terminals = self._user_values(old["username"], new["display_name"], new["role"], new["terminals"])
             permissions = plan_permissions(role, changes.get('plan_permissions', [] if role == 'viewer' else old_user['plan_permissions']))
+            editor = _spec_grant(role, terminals, new["business_spec_editor"], explicit="business_spec_editor" in changes)
             if not set(terminals) <= set(actor["terminals"]):
                 raise ControlError(403, "TERMINAL_FORBIDDEN", "Không được cấp phạm vi cảng ngoài quyền của mình.")
             if old["role"] == "admin" and old["is_active"] and (role != "admin" or not new["is_active"]):
@@ -576,9 +609,10 @@ class ControlStore:
                     remaining_scope.update(json.loads(other["terminals"]))
                 if not removed_scope <= remaining_scope:
                     raise ControlError(409, "LAST_TERMINAL_ADMIN", "Mỗi cảng phải còn ít nhất một quản trị viên đang hoạt động có quyền quản lý cảng đó.")
-            db.execute("UPDATE users SET display_name=?,role=?,terminals=?,is_active=?,updated_at=?,plan_permissions=? WHERE id=?",
-                       (name, role, _json(terminals), int(bool(new["is_active"])), self.clock(), _json(permissions), user_id))
-            if any(key in changes for key in ("role", "terminals", "is_active", "plan_permissions")):
+            db.execute("""UPDATE users SET display_name=?,role=?,terminals=?,is_active=?,updated_at=?,
+                          plan_permissions=?,business_spec_editor=? WHERE id=?""",
+                       (name, role, _json(terminals), int(bool(new["is_active"])), self.clock(), _json(permissions), editor, user_id))
+            if any(key in changes for key in ("role", "terminals", "is_active", "plan_permissions", "business_spec_editor")):
                 db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (self.clock(), user_id))
             updated = self._public(db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
             self._admin_event(db, actor, 'user_updated', old_user, updated)
@@ -605,7 +639,8 @@ class ControlStore:
     def _admin_event(self, db, actor, action, before, after):
         # Only public, allowlisted account properties are recorded. Never copy
         # input bodies, generated passwords, password hashes or bearer tokens.
-        fields = {'id', 'username', 'display_name', 'role', 'terminals', 'plan_permissions', 'is_active', 'must_change_password'}
+        fields = {'id', 'username', 'display_name', 'role', 'terminals', 'plan_permissions', 'business_spec_editor',
+                  'is_active', 'must_change_password'}
         cleaned = lambda value: {key: value[key] for key in fields if key in value}
         before, after = cleaned(before) if before else None, cleaned(after)
         scope = sorted(set((before or {}).get('terminals', [])) | set(after['terminals']))

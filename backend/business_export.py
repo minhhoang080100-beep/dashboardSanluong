@@ -268,21 +268,31 @@ def _quantity_sheet(book, report, mode, month, periods):
         _note(sheet, sheet.max_row + 1, note)
 
 
+def _goods_parts(period):
+    """A split replaces the source total, including any lines still awaiting review."""
+    splits = period.get("goods_splits", {})
+    for name, item in period["audit"]["goods"].items():
+        if name not in splits:
+            yield (*classify_goods(name), name), item
+            continue
+        for part in splits[name]:
+            yield (part["group"], part["type"], name), part
+
+
 def _sales_by_goods(periods):
-    """Fold each Bravo source once. The review counters are subsets of these rows."""
+    """The same Bravo name can belong to different paths, even in one month."""
     sources = defaultdict(dict)
     for period in periods:
-        for name, item in period["audit"]["goods"].items():
-            amounts = sources[name]
+        for path, item in _goods_parts(period):
+            amounts = sources[path]
             for key in ("lines", "net", "vat"):
                 amounts[key] = amounts.get(key, 0) + item[key]
             if item["tonQty"] is not None:
                 amounts["tons"] = amounts.get("tons", 0) + Decimal(str(item["tonQty"]))
 
     groups = {group: {kind: {} for kind in TEMPLATE_TYPES.get(group, ())} for group in PRIMARY_GROUPS}
-    classified = [(classify_goods(name), name) for name in sources]
-    for (group, kind), name in sorted(classified, key=lambda p: (row_sort_key(*p[0]), p[1].casefold(), p[1])):
-        groups.setdefault(group, {}).setdefault(kind, {})[name] = sources[name]
+    for group, kind, name in sorted(sources, key=lambda p: (row_sort_key(*p[:2]), p[2].casefold(), p[2])):
+        groups.setdefault(group, {}).setdefault(kind, {})[name] = sources[group, kind, name]
     return groups, _totals(sources)
 
 
@@ -310,8 +320,11 @@ def _goods_sheet(book, report, mode, month, periods):
     _write(sheet, 3, 1, f"Bravo. {MODES[mode]}. Cập nhật lúc {report['asOf']}. "
            "Số liệu gốc chưa gồm điều chỉnh trên dashboard.", span=6, style="note", align="left")
     _write(sheet, 3, 7, "Số tiền tính bằng đồng", span=2, style="note", align="right")
-    _write(sheet, 4, 1, "Ô trống là chưa có dữ liệu. Mở dấu + để xem chi tiết. Chỉ cộng một cấp vì tổng nhóm đã gồm các loại hàng "
-           "và các dòng Bravo bên dưới.", span=8, style="note", align="left")
+    note = "Ô trống là chưa có dữ liệu. Mở dấu + để xem chi tiết. Chỉ cộng một cấp để tránh tính trùng."
+    if any(period.get("goods_splits") for period in periods):
+        note += " Đã tính phần bổ sung quy cách theo từng dòng hóa đơn. Một tên Bravo có thể thuộc nhiều nhóm."
+        sheet.row_dimensions[4].height = 40
+    _write(sheet, 4, 1, note, span=8, style="note", align="left")
     for col, label in enumerate(("Nhóm hàng", "Loại hàng", "Tên trên Bravo", "Số dòng", "Trước VAT",
                                  "VAT", "Sau VAT", "Tấn dịch vụ"), 1):
         _write(sheet, 5, col, label, style="header")
