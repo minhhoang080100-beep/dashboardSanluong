@@ -249,16 +249,20 @@ def invoices(monkeypatch):
     report = business_refresh._aggregate_sales(rows, 2026, 1, 2, "00:00 ngày 02/02/2026")
     report["report_id"] = business_api.report_digest({k: report[k] for k in ("year", "labels", "months")})
     calls = []
+    documents = {2: ("987654321", "TEST/ABC"), 3: ("987654321", "TEST/XYZ")}
 
     def fetch(year, last, **kw):
         calls.append((year, last, kw))
-        return [r for r in rows if kw["first_month"] <= r.booked.month <= last]
+        selected = [r for r in rows if kw["first_month"] <= r.booked.month <= last]
+        if "document" in kw:
+            return [r._replace(document_match=documents.get(r.doc) == kw["document"]) for r in selected]
+        return selected
 
     monkeypatch.setattr(business_api, "load_report", lambda: report.copy())
     monkeypatch.setattr(business_refresh, "read_sales", fetch)
     for key in ("SERVER", "USER", "PASSWORD"):
         monkeypatch.setenv("BRAVO_" + key, "private-test-only")
-    return SimpleNamespace(rows=rows, body={"report_id": report["report_id"]}, calls=calls)
+    return SimpleNamespace(rows=rows, body={"report_id": report["report_id"]}, calls=calls, documents=documents)
 
 
 def test_invoice_pages_are_only_for_full_admin_and_verify_month(api, invoices, monkeypatch):
@@ -323,6 +327,75 @@ def test_invoice_search_never_uses_other_references_or_invalid_numbers(api, invo
     february = search(month=2)
     assert february["total"] == 1 and february["lines"][0]["number"] is None
     assert "private" not in str(february)
+
+
+def test_document_requires_both_fields_and_full_admin(api, invoices, monkeypatch, caplog):
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(api.ids["viewer"]))
+    body = dict(invoices.body, document_number="987654321", document_serial="TEST/ABC")
+    assert api.client.post(INVOICES, json=body).status_code == 401
+    for role in ("viewer", "manager", "scoped"):
+        assert api.client.post(INVOICES, json=body, headers=api.headers[role]).status_code == 403
+    invalid = [dict(number="001"), {"document_number": ""}, {"document_serial": ""}]
+    for field in ("document_number", "document_serial"):
+        invalid.extend({field: v} for v in (None, 987654321, False, " 987654321", "987654321 ",
+                                             "9" * 21, "９８７６５４３２１", "987654321\n"))
+    invalid.extend(dict(document_number=v) for v in ("000", "987654321.0", "+987654321"))
+    invalid.extend(dict(document_serial=v) for v in ("TEST/ABC%", "TEST ABC", "TEST*ABC"))
+    requests = [dict(document_number="987654321", document_serial="TEST/ABC"), [body]]
+    requests.extend({**invoices.body, **fields} for fields in (
+        {"document_number": ""}, {"document_serial": ""}, {"document_number": "", "document_serial": ""},
+    ))
+    requests.extend({**body, **overrides} for overrides in invalid)
+    for payload in requests:
+        response = api.client.post(INVOICES, json=payload, headers=api.headers["admin"])
+        assert response.status_code == 422
+        assert "987654321" not in response.text and "TEST/ABC" not in response.text
+    assert not invoices.calls and "987654321" not in caplog.text and "TEST/ABC" not in caplog.text
+
+
+def test_document_search_keeps_projection_revision_and_period_checks(api, invoices, caplog):
+    def search(**query):
+        response = api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+        assert "987654321" not in response.text and "TEST/" not in response.text
+        return response
+
+    target = dict(document_number="987654321", document_serial="TEST/ABC")
+    regular = search().json()
+    assert search(number="").json() == regular
+    assert search(number="987654321").json()["total"] == 0
+    result = search(**target)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert result.json()["lines"] == search(classification="unknown").json()["lines"][:1]
+    assert result.json()["total"] == 1 and result.json()["lines"][0]["number"] is None
+    assert search(document_number="000987654321", document_serial="test/abc").json() == result.json()
+    assert search(document_number="987654321", document_serial="TEST/XYZ").json()["lines"][0]["number"] == "000003"
+    assert search(**target, mode="issued").json()["total"] == 0
+    assert search(**target, classification="direct").json()["total"] == 0
+    empty = search(**target, month=2).json()
+    assert empty["total"] == 0
+    for change in (dict(document_number="9" * 20), dict(document_serial="OTHER")):
+        changed = search(**{**target, **change}, month=2, revision=empty["revision"])
+        assert changed.status_code == 409 and changed.json()["detail"]["code"] == "INVOICE_DETAILS_CHANGED"
+    # A corrected header may leave all aggregates identical but remove the hit.
+    invoices.documents[2] = ("987654321", "OTHER")
+    assert search(**target, revision=result.json()["revision"]).status_code == 409
+    invoices.documents[2] = ("987654321", "TEST/ABC")
+    report = api.client.get(REPORT, headers=api.headers["admin"]).text
+    assert "987654321" not in report + caplog.text and "TEST/" not in report + caplog.text
+    # Even a change outside the requested document invalidates the period.
+    invoices.rows[-2] = invoices.rows[-2]._replace(gross=107, subtotal=99, amount=99)
+    assert search(**target, month=1).status_code == 409
+
+
+def test_document_collision_precedes_classification_and_status(api, invoices):
+    invoices.documents[22] = invoices.documents[2]
+    body = dict(invoices.body, document_number="987654321", document_serial="TEST/ABC")
+    for extra in ({}, {"classification": "unknown"}, {"mode": "issued"}):
+        res = api.client.post(INVOICES, json={**body, **extra}, headers=api.headers["admin"])
+        assert res.status_code == 409 and res.json()["detail"]["code"] == "AMBIGUOUS_DOCUMENT"
+        assert "987654321" not in res.text and "TEST/ABC" not in res.text
+    res = api.client.post(INVOICES, json=dict(body, month=1), headers=api.headers["admin"])
+    assert res.status_code == 200 and res.json()["total"] == 1
 
 
 def test_missing_lines_match_report_and_preserve_signed_values(api, invoices, monkeypatch):

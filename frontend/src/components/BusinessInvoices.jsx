@@ -50,6 +50,8 @@ function Line({ line }) {
 
 function SearchPanel({ ctx, missingOnly, onForbidden }) {
   const [classification, setClassification] = useState(missingOnly ? 'unknown' : 'all');
+  const [byDocument, setByDocument] = useState(false);
+  const [serial, setSerial] = useState('');
   const [number, setNumber] = useState('');
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -65,6 +67,12 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
 
   async function search(page, revision = result?.revision) {
     if (active.current) return;
+    const value = number.trim();
+    const series = serial.trim();
+    if (byDocument && (!/^[a-zA-Z0-9._/-]{1,20}$/.test(series) || !/^[0-9]{1,20}$/.test(value) || /^0+$/.test(value))) {
+      setError('Nhập ký hiệu và số chứng từ Bravo. Số chứng từ phải là số nguyên dương.');
+      return;
+    }
     const controller = new AbortController();
     active.current = controller;
     setError('');
@@ -72,7 +80,8 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
     try {
       const body = {
         report_id: ctx.report.report_id, mode: ctx.mode, month: Number(ctx.period || 0), page,
-        number: number.trim(), classification, revision,
+        ...(byDocument ? { document_number: value, document_serial: series.toUpperCase() } : { number: value }),
+        classification, revision,
       };
       const data = await apiRequest('/business/invoices/search', {
         method: 'POST', signal: controller.signal, body,
@@ -86,7 +95,7 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
       if (controller.signal.aborted) return;
       setResult(null);
       if (e.status === 401 || e.status === 403) return onForbidden(e.message);
-      if (e.status === 422) setError('Kiểm tra kỳ báo cáo và số hóa đơn điện tử.');
+      if (e.status === 422) setError(byDocument ? 'Kiểm tra tháng, ký hiệu và số chứng từ Bravo.' : 'Kiểm tra kỳ báo cáo và số hóa đơn điện tử.');
       else setError(e.status || !e.code ? e.message : 'Chưa kết nối được máy chủ. Hãy thử tra cứu lại.');
     } finally {
       if (!controller.signal.aborted) {
@@ -110,8 +119,27 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
           {Object.entries(reasons).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
-      <label>Số hóa đơn điện tử
-        <input type="text" maxLength={50} autoComplete="off" placeholder="Để trống để xem tất cả"
+      <label>Tra theo
+        <select disabled={busy} value={byDocument ? 'document' : 'invoice'} onChange={event => {
+          setByDocument(event.target.value === 'document');
+          setNumber('');
+          setSerial('');
+          reset();
+        }}>
+          <option value="invoice">Hóa đơn điện tử</option>
+          <option value="document">Chứng từ Bravo</option>
+        </select>
+      </label>
+      {byDocument && <label>Ký hiệu
+        <input type="text" maxLength={20} size={12} autoComplete="off" placeholder="Ký hiệu gốc"
+          disabled={busy} value={serial} onChange={event => {
+            setSerial(event.target.value);
+            reset();
+          }}/>
+      </label>}
+      <label>{byDocument ? 'Số chứng từ Bravo' : 'Số hóa đơn điện tử'}
+        <input type="text" maxLength={byDocument ? 20 : 50} autoComplete="off" inputMode={byDocument ? 'numeric' : 'text'}
+          placeholder={byDocument ? 'Nhập số chứng từ' : 'Để trống để xem tất cả'}
           disabled={busy} value={number} onChange={event => {
             setNumber(event.target.value);
             reset();
@@ -121,7 +149,9 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
         <Search size={16} aria-hidden="true"/>{busy ? 'Đang tra cứu…' : 'Tra cứu'}
       </button>
     </form>
-    <p className="inv-help">Tra cứu theo số hóa đơn đầy đủ. Mỗi dòng là một dịch vụ, một hóa đơn có thể có nhiều dòng.</p>
+    <p className="inv-help">{byDocument
+      ? 'Nhập cả ký hiệu và số chứng từ vì nhiều ký hiệu có thể dùng cùng một số. Chọn “Tất cả các dòng” để xem các dịch vụ đi kèm.'
+      : 'Để trống số để xem cả các dòng thiếu số hóa đơn điện tử. Nếu biết số chứng từ, chọn “Chứng từ Bravo”.'}</p>
     {error && <p role="alert" className="biz-error">{error}</p>}
     {result && <div aria-busy={busy}>
       <div className="biz-page inv-pagination">

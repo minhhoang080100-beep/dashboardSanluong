@@ -35,7 +35,11 @@ python -m scripts.bravo_revenue.refresh --year 2026
 
 ### Tra cứu hóa đơn chưa xác định mặt hàng
 
-Quản trị viên có quyền ở cả hai xí nghiệp chọn tháng và mở bảng chưa xác định mặt hàng, sau đó bấm **Tra cứu … dòng hóa đơn**. Để trống số hóa đơn khi cần xem cả các dòng thiếu số. Số chứng từ không thay thế số hóa đơn điện tử. Bảng chi tiết lấy xí nghiệp theo tài khoản của từng dòng, kể cả khi một chứng từ có nhiều xí nghiệp.
+Quản trị viên có quyền ở cả hai xí nghiệp chọn tháng và mở bảng chưa xác định mặt hàng, sau đó bấm **Tra cứu … dòng hóa đơn**. Bảng chi tiết lấy xí nghiệp theo tài khoản của từng dòng, kể cả khi một chứng từ có nhiều xí nghiệp.
+
+- Trong **Tra theo → Hóa đơn điện tử**, để trống số để xem cả các dòng thiếu số hóa đơn.
+- Trong **Tra theo → Chứng từ Bravo**, nhập đủ ký hiệu và số chứng từ. Có thể bỏ các số 0 ở đầu. Chọn **Đã hạch toán** và **Tất cả các dòng** để kiểm tra cả dịch vụ đi kèm của chứng từ chưa ghi số hóa đơn điện tử.
+- Hệ thống chỉ nhận chứng từ có số khớp giữa `DocNo` và `AtchDocNo`, đồng thời khớp ký hiệu `DocSerialNo`. Nếu có nhiều chứng từ doanh thu cùng cặp số và ký hiệu, hãy thu hẹp kỳ báo cáo. Nếu vẫn trùng trong tháng, cần kiểm tra trực tiếp trong Bravo. Số hóa đơn điện tử còn trống sẽ tiếp tục hiển thị là trống.
 
 Mỗi trang đọc lại kỳ đã chọn từ Bravo, tối đa 20 dòng hiển thị. Nếu số tổng hợp thay đổi, tải lại báo cáo. Nếu chi tiết hoặc bộ lọc thay đổi khi chuyển trang, tra cứu lại từ trang đầu. Khi nguồn tạm ngắt, vẫn có thể xem bản tổng hợp gần nhất. Backend không lưu nội dung tra cứu vào tệp tổng hợp.
 

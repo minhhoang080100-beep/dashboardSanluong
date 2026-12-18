@@ -10,8 +10,8 @@ SERVICE_GROUP = "Dịch vụ không gắn mặt hàng"
 # Only these fields leave the source reader. In particular, discard descriptions.
 _FIELDS = ("doc copies booked invoice_status gross_weight invoice_number matching_reference "
            "gross subtotal vat line account category amount tax service service_name canteen uom qty").split()
-SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source", "cargo_issue"],
-                       defaults=(None,))
+SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source", "cargo_issue",
+                                               "document_match"], defaults=(None, False))
 
 # Require the current target ID, code and name to agree before using an alternative source.
 TARGETS = {
@@ -173,7 +173,7 @@ def _issue(row, detail, header, blocked, conflict):
     return "unmatched"
 
 
-def classify(rows, catalogue):
+def classify(rows, catalogue, *, matched_docs=()):
     """Prefer direct mappings. Multiple or conflicting cargo hints prevent inference."""
     targets = {}
     occurrences = Counter()
@@ -227,5 +227,5 @@ def classify(rows, catalogue):
                     conflict = True
             issue = _issue(row, detail, header, blocked, conflict) if choice is None else None
             output.append(SalesLine(*(getattr(row, key) for key in _FIELDS),
-                                    *(choice or (None, "", None)), issue))
+                                    *(choice or (None, "", None)), issue, row.doc in matched_docs))
     return output

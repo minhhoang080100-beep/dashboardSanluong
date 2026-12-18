@@ -8,16 +8,16 @@ import time
 if __package__:
     from .business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
     from .business_files import RefreshError, report_lock, save
-    from .bravo.model import CATEGORIES, pending_months
+    from .bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from .bravo.reconcile import reconcile
-    from .bravo.source import read_sales
+    from .bravo.source import document_key, read_sales
     from .control_store import ControlError
 else:
     from business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
     from business_files import RefreshError, report_lock, save
-    from bravo.model import CATEGORIES, pending_months
+    from bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from bravo.reconcile import reconcile
-    from bravo.source import read_sales
+    from bravo.source import document_key, read_sales
     from control_store import ControlError
 
 
@@ -98,7 +98,7 @@ def can_lookup_invoices(report):
         os.getenv(key, "").strip() for key in ("BRAVO_SERVER", "BRAVO_USER", "BRAVO_PASSWORD"))
 
 
-def read_invoice_period(report, month):
+def read_invoice_period(report, month, *, document_number="", document_serial=""):
     """Verify the requested period against the exact report without writing a new snapshot."""
     selected = [m for m in report["months"] if not month or m["month"] == month]
     if not selected:
@@ -106,12 +106,24 @@ def read_invoice_period(report, month):
     if not can_lookup_invoices(report):
         raise ControlError(503, "INVOICE_LOOKUP_DISABLED", "Tra cứu từng dòng cần kết nối trực tiếp với Bravo.")
     first, last = selected[0]["month"], selected[-1]["month"]
+    lookup = {}
+    if document_number != "" or document_serial != "":
+        document = document_key(document_number, document_serial)
+        if document is None:
+            raise ControlError(422, "INVALID_DOCUMENT_FILTER", "Cần số chứng từ và ký hiệu hợp lệ.")
+        lookup["document"] = document
     rows = read_sales(report["year"], last, first_month=first, unattended=True,
-                      trust_certificate=_trust_bravo_certificate(), timeout_seconds=18)
+                      trust_certificate=_trust_bravo_certificate(), timeout_seconds=18, **lookup)
     current = _aggregate_sales(rows, report["year"], first, last, report["asOf"])
     if not current or current["labels"] != report["labels"] or current["months"] != selected:
         raise ControlError(409, "BUSINESS_REPORT_CHANGED",
                            "Số tổng hợp và chi tiết Bravo chưa khớp. Vui lòng cập nhật báo cáo.")
+    # Check the entire period before narrowing to complete matching documents.
+    if lookup:
+        rows = [row for row in rows if row.document_match]
+        if len({row.doc for row in rows if (row.account or "").strip() in ACCOUNTS}) > 1:
+            raise ControlError(409, "AMBIGUOUS_DOCUMENT",
+                               "Có nhiều chứng từ trùng số và ký hiệu. Hãy chọn đúng tháng để tra cứu.")
     return rows
 
 

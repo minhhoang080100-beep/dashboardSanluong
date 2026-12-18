@@ -1,17 +1,20 @@
 """Test the built business view with real ASGI calls, isolated temporary accounts.
 
-Run after building frontend. Pass a private aggregate file via --report.
-The browser is offline. Test the aggregate-only backend and use an isolated
-store for test adjustments. Invoice lines must never be requested.
+Run after building frontend. --report tests an aggregate-only snapshot and
+must never request lines. --invoices uses only synthetic data, including
+the read-through source. Both use an offline browser and an isolated store.
 """
 import argparse
 from contextlib import contextmanager
+from datetime import date
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
@@ -22,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.main import app
+from backend import business_api, business_refresh
 from backend.control_store import ControlStore
 from backend.business_data import load_report
 from backend.business_refresh import dashboard_report
@@ -58,7 +62,107 @@ def formatted(value):
     return f"{value:,}".replace(",", ".")
 
 
-def test_views(client, first, second, viewer, channel, output):
+@contextmanager
+def synthetic_invoices(folder):
+    # The first voucher has no electronic invoice number. Its other line
+    # must still be visible after switching the classification to "all".
+    def sales(*args, document=None, **kwargs):
+        return [SimpleNamespace(
+            doc=1 if i < 3 else 2, copies=1, booked=date(2026, 1, 2), invoice_status=1,
+            subtotal=200 if i < 3 else 100, vat=16 if i < 3 else 8, gross=216 if i < 3 else 108,
+            line=i, account="51131", category="002", amount=100, tax=8, qty=Decimal("1.25"),
+            service=900, service_name=f"Dịch vụ thử {i}", uom="Tấn",
+            invoice_number=None if i < 3 else "HD-TEST", matching_reference=int(i < 3),
+            commodity=None if i == 1 else 34, cargo_name=None if i == 1 else "Đá",
+            cargo_source=None, cargo_issue="unmatched" if i == 1 else None,
+            document_match=document == ("76543", "QA/26") and i < 3,
+        ) for i in (1, 2, 3)]
+
+    path = folder / "synthetic.json"
+    data = business_refresh._aggregate_sales(sales(), 2026, 1, 1, "07:00 ngày 01/02/2026")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with patch.dict(os.environ, DASHBOARD_BUSINESS_FILE=str(path), BRAVO_SERVER="offline.invalid",
+                    BRAVO_USER="mock", BRAVO_PASSWORD="mock"), \
+            patch.object(business_refresh, "read_sales", sales), patch.object(business_api, "_PAGE_SIZE", 1):
+        yield
+
+
+def check_invoices(page, lookups, snapshot):
+    page.locator(".biz-checks button", has_text="chưa rõ mặt hàng").click()
+    page.locator(".biz-missing-lookup").click()
+    panel = page.locator(".biz-invoices")
+    kind, method = panel.locator("select").all()
+    expect(kind).to_have_value("unknown")
+    expect(method).to_have_value("invoice")
+    method.select_option("document")
+    serial = panel.get_by_label("Ký hiệu")
+    number = panel.get_by_label("Số chứng từ Bravo")
+    submit = panel.get_by_role("button", name="Tra cứu", exact=True)
+    number.fill("00076543")
+    submit.click()
+    expect(panel.get_by_role("alert")).to_contain_text("Nhập ký hiệu")
+    serial.fill("qa/26")
+    number.fill("0000")
+    submit.click()
+    expect(panel.get_by_role("alert")).to_contain_text("nguyên dương")
+    assert not lookups
+
+    number.fill("00076543")
+    submit.click()
+    lines = panel.locator("tbody")
+    expect(lines).to_contain_text("Dịch vụ thử 1")
+    expect(lines).to_contain_text("Trống số HĐĐT")
+    expect(panel.get_by_role("status")).to_contain_text("1 dòng")
+    assert len(lookups) == 1 and "number" not in lookups[0]
+    assert lookups[0]["classification"] == "unknown"
+    assert lookups[0]["document_number"] == "00076543" and lookups[0]["document_serial"] == "QA/26"
+    kind.select_option("all")
+    expect(lines).to_have_count(0)
+    submit.click()
+    expect(panel.get_by_role("status")).to_contain_text("2 dòng")
+    panel.get_by_role("button", name="Trang hóa đơn sau").click()
+    expect(lines).to_contain_text("Dịch vụ thử 2")
+    assert lookups[-1]["page"] == 2 and lookups[-1]["revision"]
+    assert lookups[-1]["document_serial"] == "QA/26" and lookups[-1]["document_number"] == "00076543"
+    for width in (1440, 390, 320):
+        page.set_viewport_size({"width": width, "height": 900})
+        panel.scroll_into_view_if_needed()
+        expect(submit).to_be_visible()
+        assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth")
+        snapshot(page, f"chung-tu-{width}")
+
+    storage = page.evaluate("JSON.stringify([sessionStorage, localStorage])")
+    for marker in ("00076543", "qa/26"):
+        assert marker not in page.url.lower() and marker not in storage.lower()
+    # A period may become unavailable between two searches. The stale
+    # results must disappear and the server error should name this mode.
+    page.route("**/api/business/invoices/search", lambda route: route.fulfill(
+        status=422, json={"detail": {"message": "Kỳ không hợp lệ"}}), times=1)
+    submit.click()
+    expect(panel.get_by_role("alert")).to_contain_text("ký hiệu và số chứng từ Bravo")
+    expect(lines).to_have_count(0)
+    method.select_option("invoice")
+    expect(panel.get_by_role("alert")).to_have_count(0)
+    expect(serial).to_have_count(0)
+    invoice = panel.get_by_label("Số hóa đơn điện tử")
+    expect(invoice).to_have_value("")
+    invoice.fill("bad!")
+    with page.expect_response("**/api/business/invoices/search") as response:
+        submit.click()
+    assert response.value.status == 422
+    expect(panel.get_by_role("alert")).to_contain_text("Kiểm tra kỳ báo cáo")
+    invoice.fill("HD-TEST")
+    submit.click()
+    expect(lines).to_contain_text("Dịch vụ thử 3")
+    assert lookups[-1]["number"] == "HD-TEST" and not lookups[-1]["revision"]
+    assert "document_number" not in lookups[-1] and "document_serial" not in lookups[-1]
+    method.select_option("document")
+    expect(lines).to_have_count(0)
+    expect(number).to_have_value("")
+    expect(serial).to_have_value("")
+
+
+def test_views(client, first, second, viewer, channel, output, invoices=False):
     report = dashboard_report(load_report())
     net = sum(m["posted"]["net"] for m in report["months"])
     dist = (ROOT / "frontend/dist").resolve()
@@ -133,6 +237,16 @@ def test_views(client, first, second, viewer, channel, output):
             return event.value.path().read_text(encoding="utf-8-sig")
 
         page = visit(first)
+        if invoices:
+            check_invoices(page, lookups, snapshot)
+            reader = visit(viewer)
+            tab(reader, "Hóa đơn")
+            expect(reader.locator(".biz-invoices")).to_have_count(0)
+            browser.close()
+            assert not errors, errors
+            assert not unexpected, unexpected
+            print("OK offline voucher search, POST, pagination, reset, validation, mobile, access")
+            return
         period = page.locator('.biz-head select[aria-label="Kỳ báo cáo"]')
         invoice_status = page.locator('.biz-head select[aria-label="Trạng thái hóa đơn"]')
         heading = page.locator(".biz-caption h2")
@@ -336,11 +450,18 @@ def test_views(client, first, second, viewer, channel, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--report", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--report", type=Path)
+    source.add_argument("--invoices", action="store_true", help="Use synthetic invoice and voucher lines")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--channel")
     args = parser.parse_args()
     os.environ["DASHBOARD_BRAVO_REFRESH_MINUTES"] = "0"
-    os.environ["DASHBOARD_BUSINESS_FILE"] = str(args.report.resolve(strict=True))
     with TemporaryDirectory() as folder, fixture(Path(folder)) as accounts:
-        test_views(*accounts, args.channel, args.output)
+        if args.invoices:
+            with synthetic_invoices(Path(folder)):
+                test_views(*accounts, args.channel, args.output, invoices=True)
+        else:
+            os.environ["DASHBOARD_BUSINESS_FILE"] = str(args.report.resolve(strict=True))
+            os.environ["BRAVO_SERVER"] = ""
+            test_views(*accounts, args.channel, args.output)

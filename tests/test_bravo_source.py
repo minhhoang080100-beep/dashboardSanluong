@@ -59,6 +59,28 @@ def test_shared_reader_checks_database_before_reading(odbc):
     conn.close.assert_called_once_with()
 
 
+def test_only_document_search_reads_verified_number_and_serial(odbc, monkeypatch):
+    def header(doc, number, attachment, serial="  Ab-1/2_3.4 "):
+        return SimpleNamespace(doc=doc, doc_no=number, attachment_no=attachment, doc_serial=serial)
+
+    rows = [header(1, "000724", "724"), header(2, "724", "0000724"),
+            header(3, "724", "725"), header(4, None, "724"), header(5, "724", None),
+            header(6, "724 ", "724"), header(7, "724", "724.0"), header(8, "724", "724", None),
+            header(9, "724", "724", "AB1/2_3.4"), header(10, "724", "724", "AB-1/2_3.5"),
+            header(11, "0724", "+724"), header(12, "７２４", "724"), header(13, "1724", "1724")]
+    cursor = odbc.return_value.cursor.return_value
+    cursor.fetchall.side_effect = [[], rows]
+    classify = Mock(return_value=[])
+    monkeypatch.setattr(source, "classify", classify)
+    source.read_sales(2024, 2, unattended=True, document=source.document_key("00724", "ab-1/2_3.4"))
+    sql, start, end = cursor.execute.call_args.args
+    assert (start, end) == (date(2024, 1, 1), date(2024, 3, 1))
+    assert "h.DocSerialNo AS doc_serial" in sql and "DocSerialNo" not in source.SALES_SQL
+    assert "h.DocNo AS doc_no" in sql and "h.AtchDocNo AS attachment_no" in sql
+    assert "724" not in sql and "AB-1" not in sql
+    classify.assert_called_once_with(rows, [], matched_docs={1, 2})
+
+
 @pytest.mark.parametrize("year,first,last,stop", [
     (2024, 2, 2, date(2024, 3, 1)),
     (2025, 10, 12, date(2026, 1, 1)),

@@ -35,6 +35,17 @@ def resolve(fields, catalogue=CATALOGUE):
     return classify([row(**fields)], catalogue)[0]
 
 
+def test_only_document_match_flag_survives_classification():
+    raw = [row(doc=1, line=1), row(doc=1, line=2), row(doc=2, line=3)]
+    for item in raw:
+        item.doc_no, item.attachment_no, item.doc_serial = "000724", "724", "private-serial"
+    regular = classify(raw, CATALOGUE)
+    matched = classify(raw, CATALOGUE, matched_docs={1})
+    assert [line.document_match for line in matched] == [True, True, False]
+    assert [line._replace(document_match=False) for line in matched] == regular
+    assert "private-serial" not in str(matched) and "000724" not in str(matched)
+
+
 def test_only_verified_group_alias_can_resolve_outside_the_goods_tree():
     item = resolve(PELLETS)
     assert (item.cargo_name, item.commodity, item.cargo_source) == ("Gỗ viên nén", 14558655, "alias")

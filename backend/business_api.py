@@ -4,13 +4,16 @@ from threading import BoundedSemaphore
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Response
-from pydantic import Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import Field, model_validator
 
 if __package__:
     from . import business_adjustments as adjustments
     from .business_data import load_report, report_digest
     from .business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
     from .bravo.invoices import matching_lines
+    from .bravo.source import document_key
     from .business_export import export_report
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
@@ -19,6 +22,7 @@ else:
     from business_data import load_report, report_digest
     from business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
     from bravo.invoices import matching_lines
+    from bravo.source import document_key
     from business_export import export_report
     from control_store import ControlError, require_admin, require_scope
     from control_api import InputModel, business_reader, get_store, require_user
@@ -36,9 +40,40 @@ class InvoiceSearch(ReportInput):
     month: int = Field(default=0, strict=True, ge=0, le=12)
     mode: Literal["posted", "issued"] = "posted"
     number: str = Field(default="", max_length=50, pattern=r"^[A-Za-z0-9._/-]*$")
+    document_number: str = Field(default="", strict=True, max_length=20, pattern=r"^[0-9]*$", repr=False)
+    document_serial: str = Field(default="", strict=True, max_length=20, pattern=r"^[A-Za-z0-9._/-]*$", repr=False)
     classification: Literal["all", "unknown", "direct", "inferred", "alias", "service"] = "all"
     page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
     revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def validate_document(self):
+        # An explicitly empty document search must never fall back to listing the whole period.
+        if not self.model_fields_set.intersection({"document_number", "document_serial"}):
+            return self
+        if self.number:
+            raise ControlError(422, "CONFLICTING_INVOICE_FILTERS",
+                               "Chỉ tra cứu theo số hóa đơn hoặc số chứng từ trong một lần.")
+        key = document_key(self.document_number, self.document_serial)
+        if key is None:
+            raise ControlError(422, "INVALID_DOCUMENT_FILTER",
+                               "Nhập đủ số chứng từ nguyên dương và ký hiệu hợp lệ, tối đa 20 ký tự mỗi ô.")
+        self.document_number, self.document_serial = key
+        return self
+
+
+class _InvoiceRoute(APIRoute):
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request):
+            try:
+                return await original(request)
+            except RequestValidationError:
+                # A missing report_id can cause FastAPI to echo the entire request body.
+                raise ControlError(422, "INVALID_INVOICE_SEARCH", "Thông tin tra cứu không hợp lệ.") from None
+
+        return handler
 
 
 class Proposal(ReportInput):
@@ -114,6 +149,9 @@ def _invoice_page(body, rows):
     # A changed invoice number need not change the monthly aggregate. Each
     # digest has a fixed length and only one page of details is retained.
     filters = body.model_dump(exclude={"revision", "page"})
+    if not body.document_number:
+        filters.pop("document_number")  # Keep revisions for existing invoice-only searches.
+        filters.pop("document_serial")
     digest = sha256(report_digest(filters).encode("ascii"))
     start = (body.page - 1) * _PAGE_SIZE
     page = []
@@ -130,9 +168,8 @@ def _invoice_page(body, rows):
                 pages=(total + _PAGE_SIZE - 1) // _PAGE_SIZE, total=total, lines=page)
 
 
-@router.post("/invoices/search")
 def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manager)):
-    """Use a request body so invoice numbers never appear in URLs or access logs."""
+    """Use a request body so search identifiers never appear in URLs or access logs."""
     response.headers["Cache-Control"] = "no-store"
     if body.page > 1 and not body.revision:
         raise ControlError(422, "INVOICE_REVISION_REQUIRED", "Hãy tra cứu từ trang đầu.")
@@ -140,7 +177,9 @@ def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manag
         raise ControlError(429, "INVOICE_LOOKUP_BUSY", "Đang tra cứu Bravo. Vui lòng thử lại sau ít giây.")
     try:
         report = _current(body.report_id)
-        result = _invoice_page(body, read_invoice_period(report, body.month))
+        rows = read_invoice_period(report, body.month, document_number=body.document_number,
+                                   document_serial=body.document_serial)
+        result = _invoice_page(body, rows)
         _current(body.report_id)
         return result
     except ControlError:
@@ -150,6 +189,9 @@ def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manag
                            "Chưa đọc được chi tiết từ Bravo. Bạn vẫn có thể xem số tổng hợp.") from None
     finally:
         _lookup_slot.release()
+
+
+router.add_api_route("/invoices/search", search_invoices, methods=["POST"], route_class_override=_InvoiceRoute)
 
 
 @router.get("/export")
