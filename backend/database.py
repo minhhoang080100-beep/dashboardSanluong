@@ -28,6 +28,10 @@ class DatabaseUnavailable(RuntimeError):
         super().__init__(self.message)
 
 
+class DatabaseConnectTimeout(DatabaseUnavailable):
+    """The driver timed out before returning a connection. No query ran."""
+
+
 class DatabaseQueryError(DatabaseUnavailable):
     code = "DATABASE_QUERY_FAILED"
     message = "Không thể đọc dữ liệu báo cáo. Vui lòng liên hệ quản trị để kiểm tra truy vấn."
@@ -154,4 +158,6 @@ def get_db_connection(database: str | None = None, *, connect_timeout_seconds: i
             category, sqlstate, settings.DB_ENCRYPT, settings.DB_TRUST_SERVER_CERTIFICATE,
             max(0, round((perf_counter() - started_at) * 1000)),
         )
+        if connection is None and category == "timeout" and sqlstate in {"08001", "HYT00", "HYT01"}:
+            raise DatabaseConnectTimeout() from None
         raise DatabaseUnavailable() from None

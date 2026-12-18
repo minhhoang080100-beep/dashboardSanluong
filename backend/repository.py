@@ -7,16 +7,19 @@ with an evidenced mass-unit conversion contribute to tonnes.
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from threading import Lock
 from typing import Any
 import logging
-from time import perf_counter
+from time import perf_counter, sleep
 
 if __package__:
-    from .database import DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
+    from .config import settings
+    from .database import DatabaseConnectTimeout, DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
     from .berth_scope import BERTH_RULE_VERSION, PRODUCTION_SCOPES, initial_berth_query, validate_production_scope
     from .report_comparison import comparison_period
 else:
-    from database import DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
+    from config import settings
+    from database import DatabaseConnectTimeout, DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
     from berth_scope import BERTH_RULE_VERSION, PRODUCTION_SCOPES, initial_berth_query, validate_production_scope
     from report_comparison import comparison_period
 
@@ -27,6 +30,39 @@ TERMINALS = {
     "cua_lo": ("SmartTOS.dbo", "Cửa Lò"),
     "ben_thuy": ("SmartTOS_BenThuy.dbo", "Bến Thủy"),
 }
+
+
+# A browser may already retry its GET. Allow only one additional login across
+# the process per interval, even when multiple report keys fail together.
+_retry_lock = Lock()
+_next_retry_at = 0.0
+_RETRY_COOLDOWN = 15.0
+_RETRY_DELAY = 0.25
+_CONNECT_BUDGET = 8
+_REPORT_BUDGET = 33  # 35s default wait minus 2s for processing
+
+
+def _open_dashboard_connection():
+    global _next_retry_at
+    started = perf_counter()
+    try:
+        return get_db_connection()
+    except DatabaseConnectTimeout:
+        # Leave time for the SQL query inside the 35s report wait window.
+        # Never shorten the initial driver timeout or retry a query.
+        deadline = started + min(_CONNECT_BUDGET, _REPORT_BUDGET - settings.DB_QUERY_TIMEOUT_SECONDS)
+        with _retry_lock:
+            now = perf_counter()
+            if now < _next_retry_at or deadline - now < 1 + _RETRY_DELAY:
+                raise
+            _next_retry_at = now + _RETRY_COOLDOWN
+        sleep(_RETRY_DELAY)
+        remaining = int(deadline - perf_counter())
+        if remaining < 1:
+            raise
+        connection = get_db_connection(connect_timeout_seconds=min(2, remaining))
+        logger.info("Dashboard SQL login recovered after one timeout")
+        return connection
 
 
 class VoyageNotFound(LookupError):
@@ -232,7 +268,7 @@ class DashboardRepository:
         ELSE NULL END"""
 
     def _execute_query(self, query: str, params: tuple = ()) -> list[dict[str, Any]]:
-        connection = get_db_connection()
+        connection = _open_dashboard_connection()
         if connection is None:
             # Also protects integrations still returning None from the old API.
             raise DatabaseUnavailable()
