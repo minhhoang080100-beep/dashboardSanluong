@@ -54,11 +54,15 @@ Một số dịch vụ container cần kiểm tra cả chứng từ. Các dòng 
 
 Phí hun trùng container và dịch vụ vun than có thể xác định từ tên, mã dịch vụ và đơn vị phù hợp theo danh mục. Kết quả chỉ áp dụng cho dòng đủ điều kiện. Hai dòng có cùng số tấn vẫn có thể thuộc hai mặt hàng khác nhau. Các lượt cân và bốc xếp của cùng lô được giữ riêng trong tấn dịch vụ.
 
-Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng trống bằng bộ dịch vụ trên cùng chứng từ. Chỉ xét tài khoản 51131, chứng từ có một bản, trạng thái hóa đơn 1 và các dòng có số lượng, tiền dương. Mã, tên dịch vụ, khoản mục, đơn vị tính và diễn giải phải cùng khớp mẫu. Mã nhóm đã có được ưu tiên. Khi có dấu hiệu mâu thuẫn, dòng trống tiếp tục chờ xác minh.
+Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng trống bằng bộ dịch vụ trên cùng chứng từ. Các quy tắc dưới đây xét tài khoản 51131, chứng từ có một bản, trạng thái hóa đơn 1 và các dòng có số lượng, tiền dương. Trường hợp Tôn cuộn và vận chuyển có điều kiện riêng ghi dưới đây. Mã, tên dịch vụ, khoản mục, đơn vị tính và diễn giải phải cùng khớp mẫu. Mã nhóm đã có được ưu tiên. Khi có dấu hiệu mâu thuẫn, dòng trống tiếp tục chờ xác minh.
 
 - Đá rời cần đủ ba dòng thuê bãi tập kết đá, thuê kho và bảo vệ (935, 1018, 933). Tháng thuê phải là tháng hạch toán hoặc tháng liền kề. Luôn giữ ngày ghi sổ của Bravo.
 - Cont có thể nhận diện từ cặp 1912 và 1248. Đây là nhóm dịch vụ container, hàng đóng bên trong cần được xác minh riêng. Các chứng từ chỉ có dịch vụ 1838 hoặc chỉ có 4637 phải có dòng khác đã được Bravo gán Cont trực tiếp.
 - Phí 952 hoặc 14501375 cần đi kèm dòng 928 có mã GAS gốc. Tên tàu ở đầu chứng từ phải trùng với chi tiết. Khoản phí phải tính theo một chuyến hoặc cùng số tấn với dòng 928 tùy loại phí.
+- KALY cần đủ các mã 897, 900, 1031 và 1059, có thể thêm 885, mỗi mã xuất hiện một lần. Tấn 897 phải bằng 1059 và tấn tính phí 1031 phải gấp đôi 897. Mã 1059 có thể thuộc 002 hoặc 003. Khi diễn giải xe–kho và xe–tàu đổi chỗ, giữ dòng chưa rõ để xác minh. Các điều kiện này chỉ dùng để nhận diện mặt hàng. Hai dịch vụ qua cầu trong cùng chứng từ vẫn nằm trong nhóm tấn cần kiểm tra.
+- Tôn cuộn cần đúng cặp 878 và 4596, dịch vụ máy tính theo số ca nguyên. Chấp nhận trạng thái 0 hoặc 1 trên cùng chứng từ, vẫn loại trạng thái 0 khỏi báo cáo chỉ lấy hóa đơn đã phát hành.
+
+Riêng cước vận chuyển KALY trên tài khoản 51181, chỉ xét trạng thái 0 hoặc 1, khoản 009. Tiêu đề phải nêu rõ KALY, tên tàu phải trùng với tuyến đường trong đúng một dòng ghi chú 1232 hoặc 1235. Các dòng cước 2343 phải ghi số xe đúng mẫu, có số tấn và tiền dương. Ghi chú có số lượng, doanh thu và thuế đều bằng 0 được giữ nguyên, không gán mặt hàng.
 
 Các dòng bổ sung mang dấu `inferred` để phân biệt với mã có sẵn trên Bravo. Tệp Excel và dữ liệu đối chiếu chuyến chỉ dùng để rà soát bên ngoài hệ thống. Không dùng số tiền đơn lẻ để gán mặt hàng hay tự phân bổ giảm giá.
 

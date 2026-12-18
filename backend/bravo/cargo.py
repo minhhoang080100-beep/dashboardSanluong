@@ -21,7 +21,6 @@ TARGETS = {
     "cont": (2117, "CO"),
     "urea": (2126, "U"),
     "npk": (2129, "NPK"),
-    "kaly": (2125, "KALY"),
     "quặng": (2118, "Q"),
     "than": (2116, "T"),
 }
@@ -299,7 +298,10 @@ def classify(rows, catalogue, *, matched_docs=()):
         for row, choice, detail, cargo_detail in zip(group, choices, details, cargo_details):
             conflict = len(hints) > 1
             if choice is None and not blocked:
-                label = candidate or ("cont" if row.service in companions else _infer(row, header, cargo_detail))
+                # Zero-value transport notes may support a match but never receive a cargo.
+                label = candidate if _positive(row) else None
+                if not label:
+                    label = "cont" if row.service in companions else _infer(row, header, cargo_detail)
                 if label in targets and hints <= {label}:
                     choice = (*targets[label], "inferred")
                 elif label and hints - {label}:

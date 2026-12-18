@@ -363,6 +363,112 @@ def test_tally_needs_matching_direct_line_and_nonpositive_discounts_stay_unassig
     assert paired("Cước bốc xếp tàu Test", sale, discount)[1].commodity is None
 
 
+KALY_BILL = (
+    dict(service=897, service_name="Bốc xếp kho - tàu", qty=Decimal("100.25")),
+    dict(service=900, service_name="Bốc xếp xe - tàu", qty=Decimal("150")),
+    dict(service=1031, service_name="Phí giao nhận ủy thác", category="004", qty=Decimal("200.5")),
+    dict(service=1059, service_name="Bốc xếp xe - kho", category="003", qty=Decimal("100.25")),
+)
+SCALE = dict(service=885, service_name="Phí cân hàng", category="004")
+COIL_BILL = (
+    dict(service=878, service_name="Bốc xếp tàu - xe"),
+    dict(service=4596, service_name="Nâng xếp hóng", category="007", uom="Ka", qty=2),
+)
+COIL_CATALOGUE = PAIR_CATALOGUE + [(3492, "TCUON", "Tôn cuộn")]
+SHIP = "Cước bốc xếp tàu TEST 1"
+
+
+def test_whole_kaly_invoice_requires_matching_movements_and_does_not_decide_throughput():
+    a, b, fee, shed = KALY_BILL
+    for parts in (KALY_BILL, (SCALE, b, a, fee, dict(shed, category="002", detail_description="Bốc xếp xe hạ kho"))):
+        result = paired(SHIP, *parts)
+        assert all(r.commodity == 2125 and r.cargo_source == "inferred" for r in result)
+        assert [r.qty for r in result] == [p.get("qty", Decimal("1.25")) for p in parts]
+    for parts in ((a, b, shed), (a, b, fee), (fee,), (b,), (*KALY_BILL, b),
+                  (a, b, dict(fee, qty=200), shed), (a, b, fee, dict(shed, qty=150)),
+                  (a, b, dict(fee, uom="Bao"), shed), (a, b, dict(fee, account="51132"), shed),
+                  (a, b, fee, dict(shed, detail_description="Bốc xếp xe - tàu")),
+                  (a, b, fee, dict(shed, category="004")), (*KALY_BILL, dict(SCALE, amount=0))):
+        assert all(r.commodity is None for r in paired(SHIP, *parts))
+    for title in ("Cước khác", SHIP + " và Than", SHIP + " điều chỉnh", SHIP + " Kaly rời"):
+        assert all(r.commodity is None for r in paired(title, *KALY_BILL))
+    reversed_moves = (a, dict(b, detail_description="Bốc xếp xe hạ kho"), fee,
+                      dict(shed, detail_description="Bốc xếp xe - tàu", category="002"))
+    assert all(r.commodity is None for r in paired(SHIP, *reversed_moves))
+    assert paired(SHIP, a | GAS, b, fee, shed)[1].commodity is None
+    assert paired(SHIP, a, b, fee, shed, catalogue=CATALOGUE + [(999, "OLD", "KALY")])[0].commodity is None
+    assert paired(SHIP, *(dict(l, invoice_status=0) for l in KALY_BILL))[0].commodity is None
+
+
+def test_coils_keep_original_issue_status_and_need_the_matching_machine_service():
+    a, b = COIL_BILL
+    for status in (0, 1):
+        main = dict(a, invoice_status=status)
+        machine = dict(b, invoice_status=status, detail_description="Thuê máy nâng xếp hóng")
+        rows = paired("Cước BX tàu TEST", main, machine, catalogue=COIL_CATALOGUE)
+        assert [(r.commodity, r.invoice_status) for r in rows] == [(3492, status)] * 2
+        assert all(r.cargo_source == "inferred" for r in rows)
+    for invalid in (dict(qty=1.5), dict(uom="Tấn"), dict(category="012"), dict(invoice_status=0),
+                    dict(service_name="Thuê máy khác"), dict(detail_description="Dịch vụ khác"),
+                    dict(group_id=999, commodity=999, group_code="TCUON", cargo_name="Tôn cuộn")):
+        assert paired(SHIP, a, b | invalid, catalogue=COIL_CATALOGUE)[0].commodity is None
+    for status in (2, 3, 6, True):
+        assert paired(SHIP, dict(a, invoice_status=status), dict(b, invoice_status=status),
+                      catalogue=COIL_CATALOGUE)[0].commodity is None
+    assert paired(SHIP, a, catalogue=COIL_CATALOGUE)[0].commodity is None
+    assert paired(SHIP, a, b)[0].commodity is None
+    assert paired(SHIP, a, b, catalogue=CATALOGUE + [(3492, "OTHER", "Tôn cuộn")])[0].commodity is None
+
+
+@pytest.mark.parametrize("note_service,note_name,note_unit", [
+    (1232, "Bốc xếp,gạt hàng,hàng qua cân,sử dụng cẩu cảng", "Tấn"),
+    (1235, "Gạt hàng,thuê máy", ""),
+])
+def test_kaly_trucks_require_a_matching_route_and_exclude_the_zero_value_note(note_service, note_name, note_unit):
+    header = "Vận chuyển KALY tàu Test 1"
+    route = "Cước vận chuyển từ kho A cảng X sang bãi B cảng Y (Tàu Test 1) bao gồm các xe sau:"
+    truck = dict(service=2343, account="51181", service_name="Cước vận chuyển", category="009",
+                 invoice_status=0, detail_description="00X 00001")
+    note = dict(service=note_service, account="51181", service_name=note_name, category="009", uom=note_unit,
+                invoice_status=0, detail_description=route, qty=0, amount=0, tax=0)
+    result = paired(header, truck, note, dict(truck, detail_description="00X 00002"))
+    assert [r.commodity for r in result] == [2125, None, 2125]
+    assert result[1].cargo_issue == "values" and result[1].cargo_source is None
+    assert all(r.invoice_status == 0 for r in result)
+    assert paired(header, truck, truck)[0].commodity is None
+    assert paired(header, truck, note, note)[0].commodity is None
+    for change in (dict(amount=1), dict(tax=1), dict(qty=1), dict(account="51131"),
+                   dict(detail_description=route.replace("Test 1", "Test 10")),
+                   dict(detail_description=route.replace("kho A", "kho Than"))):
+        assert paired(header, truck, note | change)[0].commodity is None
+    for change in (dict(detail_description="Kho A"), dict(detail_description="00X 00002 và hàng khác"),
+                   dict(uom="Bịch"), dict(amount=-1), dict(invoice_status=1), GAS):
+        assert paired(header, truck, truck | change, note)[0].commodity is None
+    for title in ("Cước vận chuyển tàu Test 1", "Vận chuyển NPK tàu Test 1", header + " thay thế"):
+        assert paired(title, truck, note)[0].commodity is None
+
+
+def test_inferred_cargo_preserves_publication_and_ambiguous_movements():
+    raw = []
+    for doc, parts, status in ((1, KALY_BILL, 1), (2, COIL_BILL, 0)):
+        n = len(parts)
+        for fields in parts:
+            raw.append(row(doc=doc, line=len(raw) + 1, header_description=SHIP, invoice_status=status,
+                           gross=n * 108, subtotal=n * 100, vat=n * 8, **fields))
+    before = pending_months(raw, 2026, 1, 1)[0]
+    classified = classify(raw, COIL_CATALOGUE)
+    after = pending_months(classified, 2026, 1, 1)[0]
+    reconcile(classified, None, {"months": [after]})
+    for mode in ("posted", "issued"):
+        for key in ("net", "vat", "byCode", "docs", "lines", "tonQty", "invoiceStatuses"):
+            assert before[mode][key] == after[mode][key]
+        goods = after[mode]["audit"]["goods"]
+        assert ("Tôn cuộn" in goods) == (mode == "posted")
+        assert goods["KALY"]["tonBreakdown"]["ambiguous"] == 250.25
+        assert goods["KALY"]["tonBreakdown"]["quay"] == 0
+        assert goods["KALY"]["tonBreakdown"]["other"] == 300.75
+
+
 def test_counts_amounts_and_actual_weights_are_conserved_without_disclosing_descriptions():
     raw = [row(doc=1, line=1, **PELLETS), row(doc=2, line=2, **MOORING),
            row(doc=3, line=3, header_description="Bốc xếp NPK"), row(doc=4, line=4, **CONT),
