@@ -88,6 +88,13 @@ Ngoại lệ này giữ mã hóa đường truyền nhưng bỏ xác minh danh t
 
 Deploy Logs chỉ ghi loại lỗi và SQLSTATE đã được lọc: `missing_configuration`, `tls_certificate`, `tls_handshake`, `authentication`, `timeout`, `network`, `connection`, `driver_configuration` hoặc `unknown`. `connection` biểu thị chưa đủ bằng chứng để phân loại chi tiết hơn. Kiểm tra dòng này để phân biệt lỗi chứng chỉ với lỗi mạng/tài khoản; không chia sẻ mật khẩu hoặc toàn bộ chuỗi kết nối trong quá trình xử lý.
 
+#### Kiểm tra số liệu trên dashboard
+
+- Các nút chọn nhanh hôm nay, tuần này, tháng này và năm nay theo giờ Việt Nam. Khoảng ngày nhập tay và các kỳ lịch sử giữ nguyên. Khi chuyển ngày, dashboard chờ người dùng đóng chi tiết hoặc xử lý xong bộ lọc đang sửa.
+- Trong **Tổng quan**, chọn lý do dưới SmartTOS để xem các phiếu liên quan. Mỗi phiếu được đếm một lần theo xí nghiệp và ID, có thể mang nhiều cảnh báo. Danh sách hiển thị tối đa 500 phiếu ưu tiên. Thu hẹp kỳ hoặc xí nghiệp nếu cần xem thêm.
+- DWT là trọng tải khai báo của tàu. Khi một phiếu vượt DWT, kiểm tra cả thông tin tàu và chứng từ cân. Tấn trên phiếu vẫn nằm trong tổng tạm tính. Khi đơn vị, khối lượng hoặc cỡ container chưa đủ căn cứ, hệ thống không tự quy đổi. Chỉ tiêu tạm tính chưa đủ căn cứ xác nhận hoàn thành kế hoạch.
+- Cảnh báo Bravo chỉ hiện với quyền xem doanh thu toàn công ty. Xem [hướng dẫn Kinh doanh](scripts/bravo_revenue/README.md) để tra cứu quy cách, năm lưu và phạm vi số liệu xuất Excel.
+
 #### Theo dõi lỗi tải dữ liệu gián đoạn
 
 Dashboard và chi tiết chuyến tự thử lại GET **một lần** sau 500 ms khi `fetch` lỗi mạng hoặc HTTP 502/503/504. Hai lần dùng chung hạn chờ: 45 giây thông thường, 90 giây riêng báo cáo kỳ 93–366 ngày. Đổi bộ lọc/trang hoặc đóng chi tiết sẽ hủy yêu cầu và lần thử lại. Lỗi cấu trúc/JSON và lỗi bộ lọc không được thử lại. Nút **Thử lại** khi chưa tải được báo cáo cho phép dùng cache còn hạn; nút **Tải lại**, **Thử cập nhật lại** và lần cập nhật tự động chủ động đọc mới, bỏ qua cache.

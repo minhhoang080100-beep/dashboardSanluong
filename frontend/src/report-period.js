@@ -11,6 +11,13 @@ export const REPORT_PERIOD_TYPES = {
 
 const DAY_MS = 86400000;
 
+// Only the four current-period shortcuts follow the Vietnam calendar.
+// A matching pair of dates alone can also be a deliberate historical selection.
+export function relativePeriodType(preset) {
+  if (preset === 'today') return 'day';
+  return ['week', 'month', 'year'].includes(preset) ? preset : null;
+}
+
 function calendarDay(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '1900-01-01') return null;
   const day = new Date(`${value}T00:00:00Z`);

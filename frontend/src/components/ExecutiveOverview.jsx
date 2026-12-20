@@ -7,18 +7,20 @@ import { businessPeriod, businessSummary } from '../executive-report.js';
 function useRevenue(user, filters, today, revision) {
   const period = businessPeriod(user, filters, today);
   const enabled = Boolean(period && !period.reason);
+  const year = period?.year;
+  const path = year && year !== Number(today.slice(0,4)) ? '/business/report?year='+year : '/business/report';
   const [result,setResult] = useState(null);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
     let current = true;
-    apiRequest('/business/report',{signal:controller.signal})
-      .then(snapshot => { if (current) setResult({snapshot,revision}); })
-      .catch(() => { if (current && !controller.signal.aborted) setResult({error:true,revision}); });
+    apiRequest(path,{signal:controller.signal})
+      .then(snapshot => { if (current) setResult({snapshot,revision,path,user}); })
+      .catch(() => { if (current && !controller.signal.aborted) setResult({error:true,revision,path,user}); });
     return () => { current=false;controller.abort(); };
-  },[enabled,revision,user]);
+  },[enabled,revision,user,path]);
   if (!enabled) return {reason:period?.reason};
-  if (result?.revision !== revision) return {pending:true};
+  if (result?.revision !== revision || result?.path !== path || result?.user !== user) return {pending:true};
   if (result.error) return {reason:'Chưa tải được báo cáo Bravo.'};
   const summary = businessSummary(result.snapshot,period);
   return summary ? {summary,period} : {reason:'Bản tổng hợp Bravo chưa đủ dữ liệu đến cuối kỳ đã chọn.'};
@@ -45,7 +47,7 @@ function RevenueChart({summary, period, onBusiness}) {
           className={net<0?'negative':''}/></span>{String(month).padStart(2,'0')}{partial?'*':''}
       </button>)}
     </div>
-    <p className="exec-caption">{summary.stale?'Bản gần nhất':'Cập nhật'} lúc {summary.asOf} · Số gốc trước VAT{points.some(p => p.partial) ? ' · * Tháng chưa chốt' : ''}</p>
+    <p className="exec-caption">{summary.historical?'Bản lưu':summary.stale?'Bản gần nhất':'Cập nhật'} lúc {summary.asOf} · Số gốc trước VAT{points.some(p => p.partial) ? ' · * Tháng chưa chốt' : ''}</p>
   </article>;
 }
 
@@ -61,10 +63,44 @@ function TopCargo({rows,status}) {
   </article>;
 }
 
-export default function ExecutiveOverview({user,filters,today,revision,data,onBusiness,metrics,history,terminals,progress,receipts}) {
+function Attention({review,summary,period,onBusiness,onReview}) {
+  const counts = review?.counts || {};
+  const tasks = [
+    [summary?.reviewLines, 'dòng chờ xác nhận quy cách', 'goods', 'pending', summary?.review],
+    [summary?.missingLines, 'dòng chưa rõ mặt hàng', 'goods', 'missing', summary?.missing],
+    [summary?.missingNumbers, 'chứng từ đã phát hành trống số HĐĐT', 'invoices', 'statuses'],
+    [summary?.taxMismatch, 'chứng từ lệch VAT', 'invoices', 'statuses'],
+  ].filter(([count])=>count>0);
+  if (!review?.total && !tasks.length) return null;
+  const reasons = [
+    ['over_dwt','vượt DWT khai báo'], ['negative','có giá trị âm'], ['zero_weight','ghi 0 tấn'],
+    ['missing_weight','trống khối lượng'], ['unknown_size','chưa rõ cỡ container'],
+    ['invalid_quantity_unit','khác đơn vị container'], ['missing_quantity','thiếu số lượng container'],
+    ['unknown_unit','chưa quy đổi sang tấn'], ['unknown_customer','chưa rõ khách hàng'],
+  ].filter(([key])=>counts[key]>0);
+  return <section className="exec-attention" aria-label="Cần kiểm tra">
+    {review?.total>0 && <div>
+      <a href="#data-quality" onClick={event=>onReview(event,'all')}>
+        <TriangleAlert size={16} aria-hidden="true"/><strong>SmartTOS · {formatNumber(review.total,0)} phiếu cần đối chiếu</strong><ArrowUpRight size={14}/>
+      </a>
+      <div className="exec-reasons">{reasons.map(([key,name])=>
+        <a href="#data-quality" key={key} onClick={event=>onReview(event,key)}>{formatNumber(counts[key],0)} {name}</a>)}</div>
+      {counts.over_dwt>0 && <small>Đã tính {formatNumber(review.over_dwt_tonnage)} tấn từ các phiếu vượt DWT. Kiểm tra phiếu cân và trọng tải khai báo của tàu.</small>}
+      {reasons.length>1 && <small>Một phiếu có thể có nhiều lý do.</small>}
+    </div>}
+    {tasks.length>0 && <div>
+      <strong><CircleAlert size={16} aria-hidden="true"/>Bravo · Toàn công ty, gồm Cầu 5</strong>
+      {tasks.map(([count,label,tab,view,amount])=><button type="button" key={label}
+        onClick={()=>onBusiness({...period,tab,view})}>
+        <span>{formatNumber(count,0)} {label}{amount!=null && <small>{formatNumber(amount,0)} đ trước VAT</small>}</span>
+        <ArrowUpRight size={14}/>
+      </button>)}
+    </div>}
+  </section>;
+}
+
+export default function ExecutiveOverview({user,filters,today,revision,data,onBusiness,onReview,metrics,history,terminals,progress,receipts}) {
   const {summary,period,pending,reason}=useRevenue(user,filters,today,revision);
-  const count=data?.meta.review?.total;
-  const overweight=data?.meta.review?.counts?.over_dwt || 0;
   const showRevenue=summary||pending;
   return <div className="executive-home">
     <section className="exec-metrics" aria-label="Chỉ tiêu tổng quan">
@@ -82,11 +118,7 @@ export default function ExecutiveOverview({user,filters,today,revision,data,onBu
     </section>
     {reason && <div className="exec-remark"><ReceiptText size={16} aria-hidden="true"/>{reason}
       <a className="exec-link" href="#business">Kinh doanh <ArrowUpRight size={14}/></a></div>}
-    {(count>0||summary?.missingLines>0) && <div className="exec-attention">
-      {count>0 && <a href="#data-quality"><TriangleAlert size={16} aria-hidden="true"/>{formatNumber(count,0)} phiếu cần đối chiếu{overweight > 0 && ' · ' + formatNumber(overweight,0) + ' vượt trọng tải tàu'} <ArrowUpRight size={14}/></a>}
-      {summary?.missingLines>0 && <button type="button" onClick={()=>onBusiness({...period,tab:'goods',view:'missing'})}>
-        <CircleAlert size={16} aria-hidden="true"/>{formatNumber(summary.missingLines,0)} dòng chưa rõ mặt hàng · {formatNumber(summary.missing,0)} đ trước VAT <ArrowUpRight size={14}/></button>}
-    </div>}
+    <Attention review={data?.meta.review} summary={summary} period={period} onBusiness={onBusiness} onReview={onReview}/>
     {progress}
     <div className="exec-pair">{history}{summary?<RevenueChart summary={summary} period={period} onBusiness={onBusiness}/>:terminals}</div>
     {data && <div className="exec-pair"><TopCargo rows={data.cargo} status={data.overview.tonnage_status}/>

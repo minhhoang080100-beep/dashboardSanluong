@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allowedTerminals, rememberFilters, restoreFilters } from './filter-preferences.js';
+import { allowedTerminals, rememberFilters, restoreFilterPreference, restoreFilters } from './filter-preferences.js';
 import { presetDates, todayInVietnam } from './dashboard-data.js';
 
 function environment(t, now = '2026-09-13T03:00:00Z', storage) {
@@ -22,6 +22,37 @@ test('filter preferences stay separate for each internal user', (t) => {
   assert.deepEqual(restoreFilters(second), { start_date: '2026-09-01', end_date: '2026-09-13', terminal: 'all', production_scope: 'nghe_tinh' });
   rememberFilters(second, { ...filters, terminal: 'cua_lo' });
   assert.equal(restoreFilters(first).terminal, 'ben_thuy');
+});
+
+test('relative filters reopen on the Vietnam date, keeping access, scope and comparison separate from the shortcut', (t) => {
+  environment(t, '2026-12-31T16:59:59Z');
+  const user = { id: 1, terminals: ['cua_lo', 'ben_thuy'] };
+  const fields = { terminal: 'ben_thuy', production_scope: 'vietsun', comparison: 'previous_year' };
+  assert.equal(restoreFilterPreference(user).preset, 'month');
+  const presets = ['today', 'week', 'month', 'year'];
+  for (const preset of presets) rememberFilters({ ...user, id: preset }, { ...fields, ...presetDates(preset) }, preset);
+  t.mock.timers.tick(2000);
+  for (const preset of presets) {
+    const filters = { ...fields, start_date: preset === 'week' ? '2026-12-28' : '2027-01-01', end_date: '2027-01-01' };
+    const current = { ...user, id: preset };
+    assert.deepEqual(restoreFilterPreference(current), { filters, preset });
+    assert.deepEqual(restoreFilters(current), filters);
+    assert.equal(restoreFilters({ ...current, terminals: ['cua_lo'] }).terminal, 'cua_lo');
+  }
+});
+
+test('manual, legacy and historical dates never become relative just because dates match a shortcut', (t) => {
+  const data = environment(t);
+  const user = { id: 1, terminals: ['cua_lo'] };
+  const filters = { ...presetDates('month'), terminal: 'cua_lo', production_scope: 'nghe_tinh' };
+  rememberFilters(user, filters, 'month');
+  rememberFilters(user, filters);
+  t.mock.timers.tick(86400000);
+  assert.deepEqual(restoreFilterPreference(user), { filters, preset: null });
+  for (const preset of ['previous', 'yesterday', 'previous-week', 'today', 'unknown', ['month']]) {
+    data.set('port-report-filters-1', JSON.stringify({ ...filters, preset }));
+    assert.deepEqual(restoreFilterPreference(user), { filters, preset: null });
+  }
 });
 
 test('a reduced terminal scope discards a previously saved wider filter', (t) => {

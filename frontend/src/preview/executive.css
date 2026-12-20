@@ -50,7 +50,13 @@
 .exec-money-value:hover { text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:4px; }
 .exec-money small,.exec-caption { margin-top:auto; color:#506862; font-size:12px; }
 .exec-attention,.exec-remark,.exec-progress,.exec-progress>div { display:flex; align-items:center; flex-wrap:wrap; gap:5px 14px; }
-.exec-attention { gap:4px 18px; padding:4px 14px; background:#f7efdf; border-radius:12px; border:1px solid #e9ddc6; }
+.exec-attention { align-items:stretch; gap:10px; }
+.exec-attention > div { flex:1 1 360px; min-width:0; padding:10px 16px; border-radius:15px; background:#f8f2e6; color:#68451f; border:1px solid #eadcc4; }
+.exec-attention > div > strong { display:flex; align-items:center; gap:7px; min-height:34px; font-size:13px; }
+.exec-attention small { display:block; font-size:12px; line-height:1.5; color:#71563a; }
+.exec-attention .exec-reasons { display:flex; flex-wrap:wrap; gap:6px; margin:5px 0 8px; }
+.exec-attention .exec-reasons a { padding:5px 10px; min-height:30px; border-radius:9px; background:#fffaf1; border:1px solid #ecdfca; font-size:12px; }
+.exec-attention > div > button { width:100%; justify-content:space-between; border-top:1px solid #eadcc4; padding:5px 0; }
 .exec-attention :is(button,a) { font-size:13px; font-weight:540; min-height:34px; text-decoration:none; text-align:left; line-height:1.5; color:#764715; background:none; border:0; padding:0; display:flex; align-items:center; gap:7px; }
 .exec-attention :is(button,a):hover { text-decoration:underline; }
 .exec-attention svg { flex:none; }
@@ -106,6 +112,7 @@
   .soft-preview .exec-metrics .kpi-value > span { font-size:12px; margin-left:4px; }
   .exec-money small,.exec-caption { line-height:1.4; }
   .soft-preview .executive-home .panel { padding:12px; }
+  .soft-preview .executive-home .terminal-panel::before { margin:-12px -12px 12px; }
   .exec-bars button { font-size:10px; }
   .exec-attention { padding:7px 10px; }
   .exec-attention :is(button,a) { min-height:42px; }

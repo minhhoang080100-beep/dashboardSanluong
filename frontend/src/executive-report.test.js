@@ -7,6 +7,23 @@ const admin = { role: 'admin', terminals: ['cua_lo', 'ben_thuy'] };
 const viewer = { ...admin, role: 'viewer' };
 const reader = { ...viewer, business_reader: true };
 const today = '2026-03-16';
+
+test('past and current quarters drill down to exactly the displayed months', () => {
+  const input = snapshot();
+  input.report.months = Array.from({length:7}, (_,i)=>({...input.report.months[0],month:i+1}));
+  input.report.asOf = '09:30 ngày 10/07/2026';
+  const range = {...filters,start_date:'2026-04-01',end_date:'2026-06-30'};
+  const q = businessPeriod(reader,range,'2026-07-10');
+  assert.equal(q.month,'Q2');
+  assert.equal(businessSummary(input,q).net,300);
+  assert.deepEqual(businessSummary(input,q).trend.map(m=>m.month),[4,5,6]);
+  assert.ok(businessPeriod(reader,{...range,end_date:'2026-05-31'},'2026-07-10').reason);
+  input.report.months = input.report.months.slice(0,5);
+  assert.equal(businessSummary(input,q),null);
+  input.report.asOf = '09:30 ngày 12/05/2026';
+  const currentQ = businessPeriod(reader,{...range,end_date:'2026-05-12'},'2026-05-12');
+  assert.equal(businessSummary(input,currentQ).net,200);
+});
 const filters = { terminal: 'all', production_scope: 'nghe_tinh', start_date: '2026-02-01', end_date: '2026-02-28' };
 const feb = businessPeriod(reader, filters, today);
 const current = businessPeriod(admin, { ...filters, start_date: '2026-03-01', end_date: today }, today);

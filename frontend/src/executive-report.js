@@ -1,5 +1,5 @@
 import { permittedHash } from './app-navigation.js';
-import { selectReport } from './business-report.js';
+import { invoiceCounts, selectReport } from './business-report.js';
 
 // Bravo aggregates cannot be prorated to match a particular shift, terminal or berth.
 export function businessPeriod(user, filters, today) {
@@ -13,11 +13,14 @@ export function businessPeriod(user, filters, today) {
   const last = Number(end.slice(5, 7));
   const monthEnd = new Date(Date.UTC(year, last, 0)).toISOString().slice(0, 10);
   const yearToDate = first === 1 && (end === today || end.endsWith('-12-31'));
+  const quarter = Math.ceil(first / 3);
+  const quarterly = first === quarter * 3 - 2 && (last === quarter * 3 || (end === today && last < quarter * 3));
   if (start > end || end > today || !start.endsWith('-01') || start.slice(0, 4) !== end.slice(0, 4)
-      || (end !== monthEnd && end !== today) || (first !== last && !yearToDate)) {
-    return { reason: 'Bravo tổng hợp theo tháng. Chọn trọn tháng, tháng đến hôm nay hoặc từ đầu năm đến hôm nay.' };
+      || (end !== monthEnd && end !== today) || (first !== last && !yearToDate && !quarterly)) {
+    return { reason: 'Bravo tổng hợp theo tháng. Chọn trọn tháng, quý, năm hoặc từ đầu kỳ đến hôm nay.' };
   }
-  return { year, month: first === last ? first : null, last, end, mode: 'posted', tab: 'revenue' };
+  const month = first === last ? first : yearToDate ? null : 'Q' + quarter;
+  return { year, month, first, last, end, mode: 'posted', tab: 'revenue' };
 }
 
 export function businessSummary(snapshot, period) {
@@ -29,15 +32,18 @@ export function businessSummary(snapshot, period) {
   const ctx = selectReport(snapshot, period.month ? String(period.month) : '', 'posted');
   if (!ctx || !Number.isSafeInteger(ctx.net)) return null;
   // Never let a missing month fall back to the full report, or include extra months in the year.
-  if (period.month ? ctx.months.length !== 1 || ctx.months[0].month !== period.month
-    : ctx.months.length !== period.last || ctx.months.some((m, i) => m.month !== i + 1)) return null;
+  const first = period.first ?? (period.month || 1);
+  if (ctx.months.length !== period.last - first + 1 || ctx.months.some((m, i) => m.month !== first + i)) return null;
   // The API formats times in Vietnam as HH:MM ngày DD/MM/YYYY.
   const stamp = ctx.asOf?.match(/(\d{2})\/(\d{2})\/(\d{4})$/);
   if (!stamp || [stamp[3], stamp[2], stamp[1]].join('-') < period.end) return null;
   return {
     net: ctx.net, asOf: ctx.asOf, missing: ctx.missing, missingLines: ctx.missingLines,
+    reviewLines: ctx.goodsPaths?.reviewLines, review: ctx.goodsPaths?.review,
+    missingNumbers: ctx.months.every(m => m.issued?.invoiceStatuses) ? invoiceCounts(ctx).missing : null,
+    taxMismatch: ctx.revenueNotes.taxMismatch, historical: snapshot.historical,
     stale: ['failed', 'busy', 'year'].includes(snapshot.refresh_status),
-    trend: ctx.periods.map(({ month, posted }) => ({
+    trend: (ctx.quarter ? ctx.months : ctx.periods).map(({ month, posted }) => ({
       month, net: posted.net, partial: Number(stamp[3]) === period.year && Number(stamp[2]) === month,
     })),
   };

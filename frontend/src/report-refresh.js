@@ -1,4 +1,5 @@
-import { todayInVietnam } from './dashboard-data.js';
+import { presetDates, todayInVietnam } from './dashboard-data.js';
+import { relativePeriodType } from './report-period.js';
 
 export const AUTO_REFRESH_MS = 120000;
 export function reportRequestRefresh(request, filterKey, handledRevision) {
@@ -9,8 +10,15 @@ export function reportRequestRefresh(request, filterKey, handledRevision) {
 export function currentReportPeriod(filters, today = todayInVietnam()) {
   return Boolean(filters?.start_date && filters.start_date <= today && filters.end_date === today);
 }
-export function shouldAutoRefresh({ enabled, filters, today, visible, reportView, loading, hasDraft, modalOpen, editing }) {
-  return Boolean(enabled && currentReportPeriod(filters, today) && visible && reportView && !loading && !hasDraft && !modalOpen && !editing);
+function canRefresh({ visible, reportView, loading, hasDraft, modalOpen, editing }) {
+  return visible && reportView && !loading && !hasDraft && !modalOpen && !editing;
+}
+export function shouldAutoRefresh(options) {
+  return Boolean(options.enabled && currentReportPeriod(options.filters, options.today) && canRefresh(options));
+}
+export function rolloverFilters({ filters, preset, today, ...context }) {
+  if (!relativePeriodType(preset) || !filters?.end_date || filters.end_date >= today || !canRefresh(context)) return null;
+  return { ...filters, ...presetDates(preset, today) };
 }
 export function restoreAutoRefresh(user) {
   try { return localStorage.getItem(`port-report-auto-refresh-${user.id}`) === 'true'; } catch { return false; }

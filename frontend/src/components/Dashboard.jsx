@@ -9,10 +9,10 @@ import ThroughputProgress from './ThroughputProgress';
 import OperationsExplorer from './OperationsExplorer';
 import ReportFilters from './ReportFilters';
 import ReceiptReview from './ReceiptReview';
-import { allowedTerminals, rememberFilters, restoreFilters } from '../filter-preferences';
-import { AUTO_REFRESH_MS, currentReportPeriod, rememberAutoRefresh, reportRequestRefresh, restoreAutoRefresh, shouldAutoRefresh } from '../report-refresh';
+import { allowedTerminals, rememberFilters, restoreFilterPreference } from '../filter-preferences';
+import { AUTO_REFRESH_MS, currentReportPeriod, rememberAutoRefresh, reportRequestRefresh, restoreAutoRefresh, rolloverFilters, shouldAutoRefresh } from '../report-refresh';
 import { REPORT_PRODUCTION_SCOPES, isReportProductionScope, productionScopeLabel } from '../production-scope';
-import { reportPeriodDates, reportPeriodSelection, switchReportPeriodType } from '../report-period';
+import { relativePeriodType, reportPeriodDates, reportPeriodSelection, switchReportPeriodType } from '../report-period';
 import { reportSelectionForPlan } from '../throughput-progress';
 import { operations } from '../app-navigation.js';
 import { savedThrough } from '../preview/preview-mode';
@@ -30,14 +30,22 @@ const quickPeriods = [
   ['year', 'year', 'Từ đầu năm', Calendars],
 ];
 
-function QuickPeriods({ filters, today, selection, hasDraft, onApply }) {
+function pageActivity() {
+  return {
+    visible: !document.hidden,
+    modalOpen: Boolean(document.querySelector('dialog[open]')),
+    editing: Boolean(document.activeElement?.matches('input, textarea, select, option, [contenteditable="true"]')),
+  };
+}
+
+function QuickPeriods({ filters, today, selection, activePreset, hasDraft, onApply }) {
   return <div className="quick-periods" role="group" aria-label="Xem nhanh theo kỳ">
     <div className="panel-heading">Kỳ báo cáo</div>
     {quickPeriods.map(([preset, type, label, Icon]) => {
       const dates = presetDates(preset, today);
-      const selected = selection.type === type && dates.start_date === filters.start_date && dates.end_date === filters.end_date;
+      const selected = (savedThrough ? selection.type === type : activePreset === preset) && dates.start_date === filters.start_date && dates.end_date === filters.end_date;
       return <button key={preset} type="button" disabled={hasDraft} aria-pressed={selected}
-        onClick={() => onApply(reportPeriodSelection(dates, today, type))}>
+        onClick={() => onApply(reportPeriodSelection(dates, today, type), preset)}>
         <span><Icon size={16} aria-hidden="true" /></span>{savedThrough && type === 'day' ? 'Ngày cuối' : label}
         {selected && <Check size={15} aria-hidden="true" />}
       </button>;
@@ -202,16 +210,24 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   const [managementTab, setManagementTab] = useState('plans');
   const usesReportContext = isReportView || (activeView === 'management' && !['plans','approval'].includes(managementTab));
   const [reportRequested, setReportRequested] = useState(isReportView);
-  const [filters, setFilters] = useState(() => {
-    const saved = restoreFilters(user);
-    if (!savedThrough || (saved.end_date <= savedThrough && saved.production_scope === 'nghe_tinh')) return saved;
-    return {...saved,...presetDates('previous',savedThrough),production_scope:'nghe_tinh'};
+  const [initial] = useState(() => {
+    const preference = restoreFilterPreference(user);
+    if (!savedThrough) return preference;
+    const saved = preference.filters;
+    const filters = saved.end_date <= savedThrough && saved.production_scope === 'nghe_tinh' ? saved
+      : { ...saved, ...presetDates('previous', savedThrough), production_scope: 'nghe_tinh' };
+    return { filters, preset: null };
   });
+  const [filters, setFilters] = useState(initial.filters);
+  const [preset, setPreset] = useState(initial.preset);
   const [draft, setDraft] = useState(filters);
-  const [periodSelection, setPeriodSelection] = useState(() => reportPeriodSelection(filters, todayInVietnam(), 'month'));
+  const [draftPreset, setDraftPreset] = useState(preset);
+  const [periodSelection, setPeriodSelection] = useState(() => reportPeriodSelection(filters, savedThrough || todayInVietnam(), relativePeriodType(preset) || 'month'));
   const [preferredPeriodType, setPreferredPeriodType] = useState(null);
   const [preferredPeriodKey, setPreferredPeriodKey] = useState('');
   const [reportRequest, setReportRequest] = useState({ revision: 0, filterKey: '', forceRefresh: false });
+  const reviewPanel = useRef(null);
+  const requestedIssue = useRef(null);
   const [formError, setFormError] = useState('');
   const [exportMessage, setExportMessage] = useState('');
   const [resource, setResource] = useState({ status: 'loading', data: null, error: '', key: '' });
@@ -233,8 +249,9 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   const hasSignedInput = (data?.meta.data_quality?.negative_value_count || 0) > 0;
   const unresolvedTeu = data?.meta.metric_coverage?.teu?.missing_quantity_rows;
   const reportToday = savedThrough || todayInVietnam(new Date(clock));
-  const draftDates = reportPeriodDates(periodSelection, reportToday);
-  const hasDraft = !draftDates || JSON.stringify({ ...draft, ...draftDates }) !== filterKey;
+  // Compare what the user entered. Recomputing the date range at midnight would
+  // incorrectly look like an edit and prevent a current-period rollover.
+  const hasDraft = draftPreset !== preset || JSON.stringify(draft) !== filterKey;
   const showFilters = !compact || filtersOpen || hasDraft || Boolean(formError);
   const currentPeriod = !savedThrough && currentReportPeriod(filters, reportToday);
   const incomplete = ['partial', 'unavailable'].includes(data?.overview.tonnage_status) || ['partial', 'unavailable'].includes(data?.overview.teu_status);
@@ -250,19 +267,33 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     }
   }, [filters.production_scope]);
   useEffect(() => { rememberAutoRefresh(user, autoRefresh); }, [user, autoRefresh]);
-  useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 60000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    const tick = () => setClock(Date.now());
+    const timer = setInterval(tick, 60000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, []);
+  useEffect(() => {
+    if (savedThrough || inspection || filters.end_date >= reportToday) return;
+    const next = rolloverFilters({ filters, preset, today: reportToday, reportView: isReportView, loading, hasDraft, ...pageActivity() });
+    if (!next) return;
+    setFilters(next);
+    setDraft(next);
+    setPeriodSelection(reportPeriodSelection(next, reportToday, relativePeriodType(preset)));
+    setExportMessage('');
+    setReportRequest((previous) => ({ revision: previous.revision + 1, filterKey: JSON.stringify(next), forceRefresh: false }));
+  }, [clock, reportToday, filters, preset, inspection, isReportView, loading, hasDraft]);
   useEffect(() => {
     if (!autoRefresh || !isReportView || !currentPeriod) return;
     const timer = setInterval(() => {
-      if (shouldAutoRefresh({ enabled: autoRefresh, filters, visible: !document.hidden, reportView: isReportView, loading, hasDraft,
-        modalOpen: Boolean(document.querySelector('dialog[open]')), editing: Boolean(document.activeElement?.matches('input, textarea, select, option, [contenteditable="true"]')) })) {
+      if (shouldAutoRefresh({ enabled: autoRefresh, filters, reportView: isReportView, loading, hasDraft, ...pageActivity() })) {
         requestReport(true);
       }
     }, AUTO_REFRESH_MS);
     return () => clearInterval(timer);
   }, [autoRefresh, isReportView, currentPeriod, filters, loading, hasDraft, requestReport]);
 
-  useEffect(() => { rememberFilters(user, filters); setInspection(null); }, [user, filters]);
+  useEffect(() => { rememberFilters(user, filters, preset); setInspection(null); }, [user, filters, preset]);
   useEffect(() => {
     if (activeView !== 'management') setManagementTab('plans');
     setInspection(null);
@@ -271,6 +302,16 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     if (usesReportContext) setReportRequested(true);
   }, [usesReportContext]);
   useEffect(() => {
+    if (anchor === '#data-quality' && requestedIssue.current && data && reviewPanel.current) {
+      const issue = requestedIssue.current;
+      const frame = requestAnimationFrame(() => {
+        reviewPanel.current?.openAll(issue);
+        requestedIssue.current = null;
+        lastScrolledAnchor.current = anchor;
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (anchor !== '#data-quality') requestedIssue.current = null;
     if (compact) {
       if (anchor === '#data-quality' && data) {
         const source = document.getElementById('data-quality');
@@ -344,7 +385,8 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [filters, filterKey, reportRequest, reportRequested, reportTimeout]);
 
-  function changePeriod(nextSelection) {
+  function changePeriod(nextSelection, nextPreset = null) {
+    setDraftPreset(nextPreset);
     setPeriodSelection(nextSelection);
     const dates = reportPeriodDates(nextSelection, reportToday);
     setDraft((current) => ({ ...current, ...(dates || { start_date: '', end_date: '' }) }));
@@ -357,10 +399,11 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
 
   function applyFilters(event) {
     event.preventDefault();
-    applyPeriod(periodSelection);
+    applyPeriod(periodSelection, draftPreset);
   }
 
-  function applyPeriod(selection) {
+  function applyPeriod(selection, nextPreset = null) {
+    if (nextPreset) selection = reportPeriodSelection(presetDates(nextPreset, reportToday), reportToday, relativePeriodType(nextPreset));
     const dates = reportPeriodDates(selection, reportToday);
     const enteredDates = selection.type === 'custom'
       ? { start_date: selection.start_date, end_date: selection.end_date }
@@ -372,6 +415,8 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     setFormError(validation);
     if (validation) return;
     setExportMessage('');
+    setPreset(savedThrough ? null : nextPreset);
+    setDraftPreset(savedThrough ? null : nextPreset);
     setPeriodSelection(selection);
     setPreferredPeriodType(selection.type === 'day' ? 'custom' : selection.type);
     setPreferredPeriodKey('');
@@ -390,7 +435,8 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   }
 
   function cancelFilters() {
-    setPeriodSelection(reportPeriodSelection(filters, reportToday, preferredPeriodType || 'month'));
+    setPeriodSelection(reportPeriodSelection(filters, reportToday, relativePeriodType(preset) || preferredPeriodType || 'month'));
+    setDraftPreset(preset);
     setDraft(filters);
     setFormError('');
     closeFilters();
@@ -400,7 +446,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     const dates = presetDates(preset, reportToday);
     if (!dates) return;
     const type = preset === 'year' ? 'year' : ['month', 'previous'].includes(preset) ? 'month' : ['week', 'previous-week'].includes(preset) ? 'week' : 'day';
-    changePeriod(reportPeriodSelection({ ...draft, ...dates }, reportToday, type));
+    changePeriod(reportPeriodSelection({ ...draft, ...dates }, reportToday, type), !savedThrough && relativePeriodType(preset) ? preset : null);
   }
 
   function selectScope(production_scope) {
@@ -418,6 +464,8 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       if (!allowedTerminals(user).includes(next.filters.terminal)) throw new Error('Kế hoạch nằm ngoài phạm vi xí nghiệp được cấp.');
       setPreferredPeriodType(next.periodType);
       setPreferredPeriodKey(next.periodKey);
+      setPreset(null);
+      setDraftPreset(null);
       setPeriodSelection(reportPeriodSelection(next.filters, reportToday, next.periodType));
       setDraft(next.filters);
       if (JSON.stringify(filters) === JSON.stringify(next.filters) && (!data || view.status === 'stale')) requestReport(view.status === 'stale');
@@ -457,7 +505,10 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
   const refreshReport = () => { requestReport(true); setExportMessage(''); };
   const progress = isReportView && data && <ThroughputProgress report={data} user={user} apiBase={API_BASE} preferredPeriodType={preferredPeriodType} preferredPeriodKey={preferredPeriodKey} onSelectPeriod={selectPlan} condensed={home}
     onOpenProgress={() => { setManagementTab('progress'); window.location.hash = '#management'; }} />;
-  const review = isReportView && data && <ReceiptReview key={`receipts-${filterKey}`} review={data.meta.review} />;
+  const review = isReportView && data && <ReceiptReview key={`receipts-${filterKey}`} ref={reviewPanel} review={data.meta.review} />;
+  function requestReview(event, issue) {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) requestedIssue.current = issue;
+  }
   const panel = compact && reportPanel;
   const previous = data?.meta.previous_period;
   const compareDates = previous?.start_date && previous?.end_date
@@ -543,7 +594,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       {isReportView && <button className={`button ${compact ? 'primary' : 'secondary'} export-button`} type="button" aria-label="Xuất báo cáo CSV" title="Xuất báo cáo CSV" onClick={exportCsv} disabled={!data || hasDraft}><Download size={16} aria-hidden="true" /><span>{home ? 'CSV khai thác' : compact ? 'Xuất CSV' : 'Xuất báo cáo CSV'}</span></button>}
     </section>
     {panel ? createPortal(<>
-      <QuickPeriods filters={filters} today={reportToday} selection={periodSelection} hasDraft={hasDraft} onApply={applyPeriod} />
+      <QuickPeriods filters={filters} today={reportToday} selection={periodSelection} activePreset={preset} hasDraft={hasDraft} onApply={applyPeriod} />
       <div className="panel-heading scope-heading">Phạm vi sản lượng</div>
       {scopeControl}
       {comparisonNote}
@@ -564,7 +615,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
       {data.meta.status === 'empty' && <div className="notice empty-notice" role="status"><Info size={19} aria-hidden="true" /><div><strong>Không có phát sinh trong kỳ đã chọn</strong><p>Hệ thống đã truy vấn thành công. Hãy chọn kỳ khác để xem dữ liệu sản xuất.</p></div></div>}
     </>}
     {home && <ExecutiveOverview user={user} data={data} filters={filters} today={todayInVietnam(new Date(clock))}
-      revision={reportRequest.revision} onBusiness={onBusiness} metrics={metrics} receipts={receipts}
+      revision={reportRequest.revision} onBusiness={onBusiness} onReview={requestReview} metrics={metrics} receipts={receipts}
       history={history} terminals={terminals} progress={progress} />}
     {isReportView && data && !home && <>
       {(!compact || anchor === '#data-quality') && review}

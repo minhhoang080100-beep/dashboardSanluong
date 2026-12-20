@@ -73,9 +73,9 @@ export default function ReceiptReview({ review, ref }) {
   const toggle = useRef(null);
   const expanded = Boolean(selection);
   useImperativeHandle(ref, () => ({
-    openAll() {
+    openAll(issue = 'all') {
       // Start at the first page, including after an earlier search or DWT filter.
-      setSelection((previous) => ({ issue: 'all', revision: (previous?.revision || 0) + 1 }));
+      setSelection((previous) => ({ issue, revision: (previous?.revision || 0) + 1 }));
       toggle.current?.focus({ preventScroll: true });
       toggle.current?.scrollIntoView({ block: 'center' });
     },
