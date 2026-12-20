@@ -1,7 +1,7 @@
 """Internal, authenticated views of the business office report."""
 from hashlib import sha256
 from threading import BoundedSemaphore
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from fastapi.exceptions import RequestValidationError
@@ -50,11 +50,20 @@ class InvoiceSearch(ReportInput):
     document_serial: str = Field(default="", strict=True, max_length=20, pattern=r"^[A-Za-z0-9._/-]*$", repr=False)
     classification: Literal["all", "unknown", "direct", "inferred", "alias", "service"] = "all"
     review_group: Literal["all", "unmatched", "ambiguous", "adjustment", "values", "vat_only", "zero", "other"] = "all"
+    service_ids: list[Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]] = Field(
+        default_factory=list, min_length=1, max_length=20)
+    line_ref: str | None = Field(default=None, strict=True, pattern=r"^[0-9a-fA-F]{12}$", repr=False)
     page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
     revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def validate_document(self):
+        if self.service_ids:
+            self.service_ids = sorted(set(self.service_ids))
+        if "line_ref" in self.model_fields_set:
+            if not self.line_ref or self.number or self.model_fields_set.intersection({"document_number", "document_serial"}):
+                raise ControlError(422, "INVALID_LINE_FILTER", "Tra mã dòng riêng với số hóa đơn hoặc chứng từ.")
+            self.line_ref = self.line_ref.upper()
         if self.review_group != "all" and self.classification != "unknown":
             raise ControlError(422, "INVALID_REVIEW_GROUP", "Chỉ lọc lý do cho các dòng chưa xác định mặt hàng.")
         # An explicitly empty document search must never fall back to listing the whole period.
@@ -206,6 +215,10 @@ def _invoice_page(body, rows):
     # A changed invoice number need not change the monthly aggregate. Each
     # digest has a fixed length and only one page of details is retained.
     filters = body.model_dump(exclude={"revision", "page"})
+    if not body.service_ids:
+        filters.pop("service_ids")
+    if not body.line_ref:
+        filters.pop("line_ref")
     if body.review_group == "all":
         filters.pop("review_group")
     if not body.document_number:
@@ -216,7 +229,15 @@ def _invoice_page(body, rows):
     page = []
     total = 0
     review = {}
-    for line in matching_lines(rows, mode=body.mode, number=body.number, classification=body.classification):
+    found_ref = False
+    for line in matching_lines(rows, mode=body.mode, number=body.number, classification=body.classification,
+                               service_ids=body.service_ids):
+        if body.line_ref:
+            if line["line_ref"] != body.line_ref:
+                continue
+            if found_ref:
+                raise ControlError(409, "AMBIGUOUS_LINE_REF", "Mã dòng trùng. Hãy tra cứu theo chứng từ.")
+            found_ref = True
         # The summary covers all matching pages and groups. Any change to a
         # different group must also invalidate this page and its summary.
         digest.update(report_digest(line).encode("ascii"))

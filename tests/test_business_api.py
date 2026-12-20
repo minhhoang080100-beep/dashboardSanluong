@@ -512,6 +512,50 @@ def test_invoice_review_group_is_limited_to_unknown_and_current_filters(api, inv
     assert "review_summary" not in search().json()
 
 
+def test_invoice_service_and_review_key_lookup(api, invoices, monkeypatch):
+    from backend.bravo import invoices as detail
+
+    def search(**query):
+        return api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+
+    for invalid in ([], [True], ["900"], [0], [-1], [900.0], [2**31], [900]*21, "900"):
+        assert search(service_ids=invalid).status_code == 422
+    key = business_api.report_digest(["Bravo-HD", 2026, "2", "2"])[:12].upper()
+    for ref in (None, "", "a"*11, "z"*12, key+"0"):
+        assert search(line_ref=ref).status_code == 422
+    assert search(line_ref=key, number="2").status_code == 422
+    assert search(line_ref=key, document_number="987654321", document_serial="TEST/ABC").status_code == 422
+    assert not invoices.calls
+    body = dict(invoices.body, line_ref=key)
+    assert api.client.post(INVOICES, json=body, headers=api.headers["viewer"]).status_code == 403
+    result = search(line_ref=key.lower(), service_ids=[900, 871]).json()
+    assert result["total"] == 1 and result["lines"][0]["line_ref"] == key
+    assert result["lines"][0]["ordinal"] == 1 and result["lines"][0]["service_id"] == 900
+    assert search(line_ref=key, mode="issued").json()["total"] == 0
+    assert search(line_ref=key, month=2).json()["total"] == 0
+    assert search(line_ref=key, service_ids=[871]).json()["total"] == 0
+    assert search(service_ids=[871], classification="unknown").json()["review_summary"] == {}
+    first = search(service_ids=[900, 871]).json()
+    second = dict(page=2, revision=first["revision"])
+    assert search(**second, service_ids=[871, 900, 871]).status_code == 200
+    assert search(**second, service_ids=[900]).status_code == 409
+    monkeypatch.setattr(detail, "line_key", lambda line: key.lower() + "a"*52)
+    assert search(line_ref=key).status_code == 409
+
+
+def test_service_filter_does_not_renumber_lines_or_recalculate_invoice_vat(invoices):
+    first = invoices.rows[0]._replace(account="99999", service=466, vat=16)
+    second = first._replace(account="51131", service=871, line=78)
+    third = invoices.rows[2]._replace(service=1938)
+    body = business_api.InvoiceSearch(**invoices.body, classification="unknown", service_ids=[871, 1938])
+    paged = business_api._invoice_page(body, [first, second, third, invoices.rows[4]])
+    assert paged["review_summary"]["all"] == {"lines": 2, "net": 200, "vat": 16}
+    assert paged["total"] == 2
+    line = next(r for r in paged["lines"] if r["service_id"] == 871)
+    assert line["ordinal"] == 2 and not line["vat_mismatch"]
+    assert line["line_ref"] == business_api.report_digest(["Bravo-HD", 2026, "1", "78"])[:12].upper()
+
+
 def test_invoice_page_revision_and_source_drift(api, invoices):
     def search(**query):
         return api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])

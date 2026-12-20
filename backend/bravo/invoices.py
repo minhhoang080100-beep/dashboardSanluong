@@ -1,5 +1,7 @@
 """Short-lived, redacted invoice pages for authenticated business administrators."""
 from itertools import groupby
+import hashlib
+import json
 import math
 import re
 
@@ -11,6 +13,14 @@ def _invoice_number(row):
     number = str(row.invoice_number).strip() if row.invoice_number is not None else ""
     # The source field is a number or an identifier, never a free-form description.
     return number if re.fullmatch(r"[A-Za-z0-9._/-]{1,50}", number) else None
+
+
+def line_key(row):
+    """Same full key as the specification ledger. Only its display prefix goes into searches."""
+    if row.doc is None or row.line is None:
+        raise ValueError("Thiếu định danh dòng hóa đơn.")
+    values = ["Bravo-HD", row.booked.year, str(row.doc), str(row.line)]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
 def _detail(line, unit, number, classification, mismatch):
@@ -44,7 +54,7 @@ def review_group(line):
     return "other"
 
 
-def matching_lines(rows, *, mode, classification, number):
+def matching_lines(rows, *, mode, classification, number, service_ids=()):
     """Use the same revenue scope as the aggregate, after full-document VAT checks."""
     wanted = _number(number)
     # SQL orders by document and line ID. Keep that order within a date, and
@@ -59,12 +69,14 @@ def matching_lines(rows, *, mode, classification, number):
         if wanted and wanted != _number(identifier):
             continue
         mismatch = sum(dong(r.tax) for r in lines) != dong(head.vat)
-        for line in lines:
+        for ordinal, line in enumerate(lines, start=1):
             unit = ACCOUNTS.get((line.account or "").strip())
-            if not unit:
+            if not unit or (service_ids and line.service not in service_ids):
                 continue
             named = line.commodity is not None and (line.cargo_name or "").strip()
             method = line.cargo_source or ("direct" if named else "unknown")
             if classification != "all" and classification != method:
                 continue
-            yield _detail(line, unit, identifier, method, mismatch)
+            detail = _detail(line, unit, identifier, method, mismatch)
+            detail.update(service_id=line.service, ordinal=ordinal, line_ref=line_key(line)[:12].upper())
+            yield detail

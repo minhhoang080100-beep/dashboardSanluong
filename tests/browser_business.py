@@ -110,6 +110,12 @@ def check_invoices(page, lookups, snapshot):
     assert not lookups
 
     number.fill("00076543")
+    services = panel.get_by_label("Mã dịch vụ", exact=True)
+    services.fill("900,,871")
+    submit.click()
+    expect(panel.get_by_role("alert")).to_contain_text("mã dịch vụ")
+    assert not lookups
+    services.fill("900, 871")
     submit.click()
     lines = panel.locator("tbody")
     expect(lines).to_contain_text("Dịch vụ thử 1")
@@ -117,6 +123,10 @@ def check_invoices(page, lookups, snapshot):
     expect(panel.get_by_role("status")).to_contain_text("1 dòng")
     assert len(lookups) == 1 and "number" not in lookups[0]
     assert lookups[0]["classification"] == "unknown"
+    assert lookups[0]["service_ids"] == [900, 871]
+    reference = lines.locator("th small b").inner_text()
+    assert len(reference) == 12
+    expect(lines).to_contain_text("Mã dịch vụ 900")
     assert lookups[0]["document_number"] == "00076543" and lookups[0]["document_serial"] == "QA/26"
     review = panel.get_by_label("Lý do cần kiểm tra")
     expect(review).to_have_value("all")
@@ -133,6 +143,7 @@ def check_invoices(page, lookups, snapshot):
         assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth")
         snapshot(page, f"ly-do-{width}")
     kind.select_option("all")
+    expect(services).to_have_value("")
     expect(lines).to_have_count(0)
     expect(review).to_have_count(0)
     submit.click()
@@ -174,6 +185,20 @@ def check_invoices(page, lookups, snapshot):
     expect(lines).to_contain_text("Dịch vụ thử 3")
     assert lookups[-1]["number"] == "HD-TEST" and not lookups[-1]["revision"]
     assert "document_number" not in lookups[-1] and "document_serial" not in lookups[-1]
+    method.select_option("line")
+    ref = panel.get_by_label("Mã dòng", exact=True)
+    ref.fill("123")
+    submit.click()
+    expect(panel.get_by_role("alert")).to_contain_text("12 ký tự")
+    ref.fill(reference.lower())
+    submit.click()
+    expect(lines).to_contain_text("Dịch vụ thử 1")
+    assert lookups[-1]["line_ref"] == reference and "number" not in lookups[-1]
+    assert reference not in page.url and reference not in page.evaluate("JSON.stringify([sessionStorage, localStorage])")
+    services.fill("871,1938")
+    submit.click()
+    expect(panel.get_by_role("status")).to_contain_text("Không có dòng phù hợp")
+    expect(lines).to_have_count(0)
     method.select_option("document")
     expect(lines).to_have_count(0)
     expect(number).to_have_value("")

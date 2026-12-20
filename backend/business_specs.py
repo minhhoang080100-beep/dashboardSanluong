@@ -4,7 +4,7 @@ from decimal import Decimal
 from math import isclose
 
 if __package__:
-    from .bravo.invoices import _invoice_number
+    from .bravo.invoices import _invoice_number, line_key
     from .bravo.model import ACCOUNTS, dong, is_published
     from .bravo.reconcile import _number
     from .bravo.tonnage import normalize_unit
@@ -12,7 +12,7 @@ if __package__:
     from .business_goods import BAG, BULK, OTHER, PENDING, classify_goods
     from .control_store import ControlError, require_scope, _iso
 else:
-    from bravo.invoices import _invoice_number
+    from bravo.invoices import _invoice_number, line_key
     from bravo.model import ACCOUNTS, dong, is_published
     from bravo.reconcile import _number
     from bravo.tonnage import normalize_unit
@@ -80,7 +80,7 @@ def _pending(rows):
         if (not unit or getattr(r, "cargo_source", None) == "service"
                 or classify_goods(source)[0] != PENDING):
             continue
-        key = report_digest(["Bravo-HD", r.booked.year, str(r.doc), str(r.line)])
+        key = line_key(r)
         qty = str(Decimal(str(r.qty))) if r.qty is not None else None
         uom = (r.uom or "").strip()
         # Keep the original fingerprint so existing entries and snapshots remain usable.

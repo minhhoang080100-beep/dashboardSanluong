@@ -60,9 +60,11 @@ function Line({ line }) {
       {line.number || 'Trống số HĐĐT'}
       <small>{line.date.split('-').reverse().join('/')} · {sites[line.unit]}</small>
       <small>{status}</small>
+      {line.line_ref && <small>Mã dòng <b>{line.line_ref}</b> · Dòng {line.ordinal}</small>}
     </th>
     <td data-label="Dịch vụ" className="biz-text">
       {line.service || 'Thiếu tên dịch vụ'}
+      {line.service_id != null && <small>Mã dịch vụ {line.service_id}</small>}
       <small>{line.category || 'Chưa rõ khoản mục'}</small>
       {line.vat_mismatch && <small className="inv-flag">Chứng từ lệch VAT</small>}
     </td>
@@ -81,7 +83,10 @@ function Line({ line }) {
 
 function SearchPanel({ ctx, missingOnly, onForbidden }) {
   const [classification, setClassification] = useState(missingOnly ? 'unknown' : 'all');
-  const [byDocument, setByDocument] = useState(false);
+  const [lookup, setLookup] = useState('invoice');
+  const [services, setServices] = useState('');
+  const byDocument = lookup === 'document';
+  const byLine = lookup === 'line';
   const [serial, setSerial] = useState('');
   const [number, setNumber] = useState('');
   const [result, setResult] = useState(null);
@@ -100,6 +105,15 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
     if (active.current) return;
     const value = number.trim();
     const series = serial.trim();
+    const codes = services.trim() ? services.split(',').map(code => code.trim()) : [];
+    if (codes.length > 20 || codes.some(code => !/^[1-9][0-9]{0,9}$/.test(code) || Number(code) > 2147483647)) {
+      setError('Nhập tối đa 20 mã dịch vụ bằng số nguyên dương, cách nhau bằng dấu phẩy.');
+      return;
+    }
+    if (byLine && !/^[a-fA-F0-9]{12}$/.test(value)) {
+      setError('Nhập đủ 12 ký tự của mã dòng trên bảng rà soát.');
+      return;
+    }
     if (byDocument && (!/^[a-zA-Z0-9._/-]{1,20}$/.test(series) || !/^[0-9]{1,20}$/.test(value) || /^0+$/.test(value))) {
       setError('Nhập ký hiệu và số chứng từ Bravo. Số chứng từ phải là số nguyên dương.');
       return;
@@ -111,7 +125,9 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
     try {
       const body = {
         report_id: ctx.report.report_id, mode: ctx.mode, month: Number(ctx.period || 0), page,
-        ...(byDocument ? { document_number: value, document_serial: series.toUpperCase() } : { number: value }),
+        ...(byDocument ? { document_number: value, document_serial: series.toUpperCase() }
+          : byLine ? { line_ref: value.toUpperCase() } : { number: value }),
+        ...(codes.length ? { service_ids: [...new Set(codes.map(Number))] } : {}),
         classification, revision,
         ...(reviewGroup && reviewGroup !== 'all' ? { review_group: reviewGroup } : {}),
       };
@@ -120,6 +136,8 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
       });
       if (data?.report_id !== body.report_id || data.page !== page || !Array.isArray(data.lines)
           || (body.review_group && body.review_group !== data.review_group)
+          || (body.line_ref && data.lines.some(line => line.line_ref !== body.line_ref))
+          || (body.service_ids && data.lines.some(line => !body.service_ids.includes(line.service_id)))
           || !data.revision || (body.revision && body.revision !== data.revision)) {
         throw new Error('Dữ liệu tra cứu đã thay đổi. Vui lòng tải lại báo cáo.');
       }
@@ -128,7 +146,8 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
       if (controller.signal.aborted) return;
       setResult(null);
       if (e.status === 401 || e.status === 403) return onForbidden(e.message);
-      if (e.status === 422) setError(byDocument ? 'Kiểm tra tháng, ký hiệu và số chứng từ Bravo.' : 'Kiểm tra kỳ báo cáo và số hóa đơn điện tử.');
+      if (e.status === 422) setError(byDocument ? 'Kiểm tra tháng, ký hiệu và số chứng từ Bravo.'
+        : byLine ? 'Kiểm tra kỳ báo cáo và mã dòng.' : 'Kiểm tra kỳ báo cáo và số hóa đơn điện tử.');
       else setError(e.status || !e.code ? e.message : 'Chưa kết nối được máy chủ. Hãy thử tra cứu lại.');
     } finally {
       if (!controller.signal.aborted) {
@@ -147,20 +166,22 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
       <label>Phân loại
         <select disabled={busy} value={classification} onChange={event => {
           setClassification(event.target.value);
+          setServices('');
           reset();
         }}>
           {Object.entries(reasons).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
       <label>Tra theo
-        <select disabled={busy} value={byDocument ? 'document' : 'invoice'} onChange={event => {
-          setByDocument(event.target.value === 'document');
+        <select disabled={busy} value={lookup} onChange={event => {
+          setLookup(event.target.value);
           setNumber('');
           setSerial('');
           reset();
         }}>
           <option value="invoice">Hóa đơn điện tử</option>
           <option value="document">Chứng từ Bravo</option>
+          <option value="line">Mã dòng rà soát</option>
         </select>
       </label>
       {byDocument && <label>Ký hiệu
@@ -170,11 +191,18 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
             reset();
           }}/>
       </label>}
-      <label>{byDocument ? 'Số chứng từ Bravo' : 'Số hóa đơn điện tử'}
-        <input type="text" maxLength={byDocument ? 20 : 50} autoComplete="off" inputMode={byDocument ? 'numeric' : 'text'}
-          placeholder={byDocument ? 'Nhập số chứng từ' : 'Để trống để xem tất cả'}
+      <label>{byDocument ? 'Số chứng từ Bravo' : byLine ? 'Mã dòng' : 'Số hóa đơn điện tử'}
+        <input type="text" maxLength={byDocument ? 20 : byLine ? 12 : 50} autoComplete="off" inputMode={byDocument ? 'numeric' : 'text'}
+          placeholder={byDocument ? 'Nhập số chứng từ' : byLine ? '12 ký tự trên bảng rà soát' : 'Để trống để xem tất cả'}
           disabled={busy} value={number} onChange={event => {
             setNumber(event.target.value);
+            reset();
+          }}/>
+      </label>
+      <label>Mã dịch vụ
+        <input type="text" maxLength={240} autoComplete="off" placeholder="Ví dụ 871, 1938"
+          disabled={busy} value={services} onChange={event => {
+            setServices(event.target.value);
             reset();
           }}/>
       </label>
@@ -182,9 +210,12 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
         <Search size={16} aria-hidden="true"/>{busy ? 'Đang tra cứu…' : 'Tra cứu'}
       </button>
     </form>
-    <p className="inv-help">{byDocument
+    <p className="inv-help">{byLine
+      ? 'Mã dòng dùng để tra cứu trong kỳ đang chọn. Đối chiếu thêm ngày và số tiền với chứng từ gốc.'
+      : byDocument
       ? 'Nhập cả ký hiệu và số chứng từ vì nhiều ký hiệu có thể dùng cùng một số. Chọn “Tất cả các dòng” để xem các dịch vụ đi kèm.'
-      : 'Để trống số để xem cả các dòng thiếu số hóa đơn điện tử. Nếu biết số chứng từ, chọn “Chứng từ Bravo”.'}</p>
+      : 'Để trống số để xem cả các dòng thiếu số hóa đơn điện tử. Nếu biết số chứng từ, chọn “Chứng từ Bravo”.'}
+      {' '}Có thể lọc nhiều mã dịch vụ, cách nhau bằng dấu phẩy.</p>
     {error && <p role="alert" className="biz-error">{error}</p>}
     {result && <div aria-busy={busy}>
       <InvoiceReview result={result} busy={busy} change={group => search(1, null, group)} />
