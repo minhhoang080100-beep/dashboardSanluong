@@ -17,11 +17,13 @@ if __package__:
     from .database import DatabaseConnectTimeout, DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
     from .berth_scope import BERTH_RULE_VERSION, PRODUCTION_SCOPES, initial_berth_query, validate_production_scope
     from .report_comparison import comparison_period
+    from .report_quality import receipt_issues, receipt_review
 else:
     from config import settings
     from database import DatabaseConnectTimeout, DatabaseQueryError, DatabaseUnavailable, get_db_connection, log_database_failure
     from berth_scope import BERTH_RULE_VERSION, PRODUCTION_SCOPES, initial_berth_query, validate_production_scope
     from report_comparison import comparison_period
+    from report_quality import receipt_issues, receipt_review
 
 logger = logging.getLogger(__name__)
 MAX_QUERY_ROWS = 250_000
@@ -159,6 +161,21 @@ def _trend(current: Any, previous: Any) -> float | None:
     return float(round((_decimal(current) - previous) / previous * 100, 1))
 
 
+def _check_receipt_identities(rows):
+    """A join may not multiply one TallyShift within a terminal."""
+    seen = set()
+    for row in rows:
+        if row.get("distinct_receipt_count") is not None and row["distinct_receipt_count"] != row["record_count"]:
+            raise DatabaseQueryError()
+        if row.get("id") is None:
+            continue  # Legacy aggregate queries have no receipt ID.
+        key = (row["terminal_id"], str(row["id"]))
+        if key in seen:
+            # Never guess which of two conflicting joined values is correct.
+            raise DatabaseQueryError()
+        seen.add(key)
+
+
 def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
     """Guard physical mass identity; catalogue rates also exist for nonmass units."""
     code = str(row.get("unit_code") or "UNKNOWN").strip().upper()
@@ -166,6 +183,8 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
     valid_mass = code in {"TAN", "KG"} and factor is not None and _decimal(factor) > 0
     if code == "TAN" and valid_mass:
         valid_mass = _decimal(factor) == 1
+    if code == "KG" and valid_mass:
+        valid_mass = _decimal(factor) == Decimal("0.001")
     row["mass_unit_known"] = valid_mass
     native = row.get("native_weight")
     row["tonnage"] = _decimal(native) * _decimal(factor) if valid_mass and native is not None else None
@@ -175,13 +194,40 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
     row["eligible_tonne_count"] = int(row["record_count"]) if valid_mass else 0
     row["container_row_count"] = int(row.get("container_row_count") or 0)
     row["missing_quantity_count"] = int(row.get("missing_quantity_count") or 0)
-    row["known_teu_count"] = row["container_row_count"] - row["missing_quantity_count"]
+    # Raw snapshots can also be replayed without the current SQL counters.
+    # Never classify a group using a net sum or the first member's unit.
+    quantity = row.get("quantity")
+    raw = row.get("kind") != "comparison" and int(row["record_count"]) == 1 and "quantity" in row
+    if raw:
+        dwt = row.get("vessel_dwt")
+        row["over_dwt_count"] = int(row.get("vessel_id") is not None and dwt is not None
+                                    and row["tonnage"] is not None and row["tonnage"] > _decimal(dwt) > 0)
+        row["zero_weight_positive_count"] = int(row["tonnage"] == 0 and _decimal(quantity) > 0)
+        unit = str(row.get("quantity_unit") or "").strip().upper()
+        cargo = str(row.get("cargo_name") or "").strip().upper()
+        # SmartTOS can emit one empty slot per size for work recorded in
+        # hours or pieces. Missing quantities or nonzero weights still matter.
+        activity = quantity is None or _decimal(quantity) != 0 or _decimal(native) != 0
+        unknown = (cargo in {"", "KHÁC", "CHƯA PHÂN LOẠI", "CONTAINER"}
+                   and (unit == "CONT" or (unit not in {"GIO", "LAN"}
+                        and (cargo == "CONTAINER" or str(row.get("manifest_cargo_name") or "").strip().upper() == "CONTAINER")))
+                   and activity)
+        sized = cargo in DashboardRepository.container_cargo_codes and (unit == "CONT" or activity)
+        row["container_row_count"] = int(sized or unknown)
+        row["missing_quantity_count"] = int((sized or unknown) and quantity is None)
+        row["unknown_size_count"] = int(unknown)
+        row["unresolved_teu_count"] = int(quantity is not None and (unknown or (sized and unit != "CONT")))
+        if sized and unit == "CONT" and quantity is not None:
+            row["teu"] = _decimal(quantity) * (1 if cargo.startswith("20") else 2)
+        elif not row["container_row_count"]:
+            row["teu"] = Decimal(0)
+    row["known_teu_count"] = (row["container_row_count"] - row["missing_quantity_count"]
+                              - int(row.get("unresolved_teu_count") or 0))
     if row["container_row_count"] and not row["known_teu_count"]:
         row["teu"] = None
     # Raw snapshots may predate these diagnostic counters. Classify a raw
     # single row only; a grouped quantity cannot identify its missing members.
     raw_missing = int(row["record_count"]) == 1 and "quantity" in row and native is None
-    quantity = row.get("quantity")
     conditions = {
         "empty_unweighed_count": raw_missing and quantity is not None and _decimal(quantity) == 0,
         "unweighed_unknown_quantity_count": raw_missing and quantity is None,
@@ -194,12 +240,14 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
 
 def _aggregate(rows):
     count = eligible = known = containers = known_teu = 0
+    suspect_tonnes = 0
     tonnage, teu = Decimal(0), Decimal(0)
     vessels = set()
     for row in rows:
         count += int(row["record_count"])
         eligible += row["eligible_tonne_count"]
         known += row["known_tonne_count"]
+        suspect_tonnes += int(row.get("over_dwt_count") or 0) + int(row.get("zero_weight_positive_count") or 0)
         containers += row["container_row_count"]
         known_teu += row["known_teu_count"]
         if row["tonnage"] is not None:
@@ -208,7 +256,7 @@ def _aggregate(rows):
             teu += _decimal(row["teu"])
         if row["vessel_id"] is not None:
             vessels.add((row["terminal_id"], row["vessel_id"]))
-    tonnage_status = "empty" if not count else "unavailable" if not known else "partial" if known < count else "ready"
+    tonnage_status = "empty" if not count else "unavailable" if not known else "partial" if known < count or suspect_tonnes else "ready"
     teu_status = "empty" if not count else "unavailable" if containers and not known_teu else "partial" if known_teu < containers else "ready"
     tonnage = None if count and not known else tonnage
     teu = None if containers and not known_teu else teu
@@ -256,9 +304,10 @@ class DashboardRepository:
     throughput_filter = "t.cargoDirectId IN (1, 2) AND " + job_method_membership_filter
     row_active_filter = "ISNULL(t.rowDeleted, 0) = 0"
     teu_logic = """CASE
-        WHEN c.cargoName IN ('20F', '20E', '20R') THEN ISNULL(t.quantityTotalSum, 0)
+        WHEN ISNULL(qu.baseUnitCode, '') <> N'CONT' THEN 0
+        WHEN c.cargoName IN ('20F', '20E', '20R') THEN CAST(ISNULL(t.quantityTotalSum, 0) AS bigint)
         WHEN c.cargoName IN ('40F', '40E', '40R', '45F', '45E')
-            THEN ISNULL(t.quantityTotalSum, 0) * 2
+            THEN CAST(ISNULL(t.quantityTotalSum, 0) AS bigint) * 2
         ELSE 0 END"""
     container_cargo_codes = frozenset({"20F", "20E", "20R", "40F", "40E", "40R", "45F", "45E"})
     container_codes = ", ".join(f"'{code}'" for code in sorted(container_cargo_codes))
@@ -266,6 +315,18 @@ class DashboardRepository:
         WHEN u.baseUnitCode = N'TAN' AND u.TONE = 1 THEN u.TONE
         WHEN u.baseUnitCode = N'KG' THEN mass_conversion.tonne_factor
         ELSE NULL END"""
+    # SQL aggregates previous periods before Python sees them. Keep these
+    # tests at receipt granularity in every query, including legacy panels.
+    quality_columns = {
+        "container_row_count": "checks.container_candidate",
+        "missing_quantity_count": "CASE WHEN checks.container_candidate = 1 AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END",
+        "unresolved_teu_count": """CASE WHEN checks.container_candidate = 1 AND t.quantityTotalSum IS NOT NULL
+            AND (checks.unknown_size = 1 OR ISNULL(qu.baseUnitCode, '') <> N'CONT') THEN 1 ELSE 0 END""",
+        "over_dwt_count": f"""CASE WHEN {physical_voyage_filter} AND s.vesselDWT > 0
+            AND t.weightNetSum * ({tonne_factor_logic}) > s.vesselDWT THEN 1 ELSE 0 END""",
+        "zero_weight_positive_count": f"""CASE WHEN t.weightNetSum = 0 AND t.quantityTotalSum > 0
+            AND ({tonne_factor_logic}) IS NOT NULL THEN 1 ELSE 0 END""",
+    }
 
     def _execute_query(self, query: str, params: tuple = ()) -> list[dict[str, Any]]:
         connection = _open_dashboard_connection()
@@ -334,6 +395,20 @@ class DashboardRepository:
             LEFT JOIN {schema}.Cargo c ON t.cargoId = c.cargoId
             LEFT JOIN {schema}.Partner p ON t.consigneeId = p.partnerId
             LEFT JOIN {schema}.BaseUnit u ON t.weightUnitId = u.baseUnitId
+            LEFT JOIN {schema}.BaseUnit qu ON t.quantityUnitId = qu.baseUnitId
+            LEFT JOIN {schema}.CargoManifest cm ON cm.cargoManifestId = t.cargoManifestId
+                AND cm.vesselVoyageId = t.vesselVoyageId AND ISNULL(cm.rowDeleted, 0) = 0
+            LEFT JOIN {schema}.Cargo mc ON mc.cargoId = cm.cargoId
+            CROSS APPLY (VALUES (CASE WHEN
+                COALESCE(c.cargoName, N'') IN (N'', N'Khác', N'Chưa phân loại', N'Container')
+                AND (qu.baseUnitCode = N'CONT' OR (ISNULL(qu.baseUnitCode, '') NOT IN (N'GIO', N'LAN')
+                     AND (c.cargoName = N'Container' OR mc.cargoName = N'Container')))
+                AND (t.quantityTotalSum <> 0 OR t.weightNetSum <> 0 OR t.quantityTotalSum IS NULL)
+                THEN 1 ELSE 0 END)) candidate(unknown_size)
+            CROSS APPLY (VALUES (CASE WHEN c.cargoName IN ({self.container_codes})
+                AND (qu.baseUnitCode = N'CONT' OR t.quantityTotalSum <> 0
+                     OR t.weightNetSum <> 0 OR t.quantityTotalSum IS NULL)
+                THEN 1 ELSE candidate.unknown_size END, candidate.unknown_size)) checks(container_candidate, unknown_size)
             LEFT JOIN {schema}.VesselVoyage v ON t.vesselVoyageId = v.vesselVoyageId
             LEFT JOIN {schema}.Vessel s ON v.vesselId = s.vesselId
             LEFT JOIN (
@@ -345,7 +420,8 @@ class DashboardRepository:
                   AND source_unit.baseUnitCode = N'KG'
                   AND target_unit.baseUnitCode = N'TAN' AND target_unit.TONE = 1
                 GROUP BY cu.baseUnitId
-                HAVING COUNT(DISTINCT cu.unitValue) = 1 AND MIN(cu.unitValue) > 0
+                HAVING COUNT(DISTINCT cu.unitValue) = 1 AND COUNT(cu.unitValue) = COUNT(*)
+                   AND MIN(cu.unitValue) = 0.001
             ) mass_conversion ON mass_conversion.baseUnitId = u.baseUnitId
             JOIN {schema}.JobMethod j ON t.jobMethodId = j.jobMethodId
             {self._berth_joins(schema, selection=berth_selection) if include_berth else ''}"""
@@ -445,12 +521,13 @@ class DashboardRepository:
                 "customer_name": "COALESCE(NULLIF(p.partnerShortName, N''), N'Chưa xác định')",
                 "native_weight": "SUM(t.weightNetSum)", "tonne_factor": self.tonne_factor_logic,
                 "unit_code": "COALESCE(u.baseUnitCode, N'UNKNOWN')", "unit_name": "COALESCE(u.baseUnitName, N'Chưa xác định đơn vị')",
+                "unit_id": "CAST(t.weightUnitId AS nvarchar(128))",
                 "teu": f"SUM({self.teu_logic})", "record_count": "COUNT_BIG(*)",
+                "distinct_receipt_count": "COUNT_BIG(DISTINCT t.tallyShiftId)",
                 "latest_operation_at": "MAX(t.shiftDate)",
                 "known_weight_count": "SUM(CASE WHEN t.weightNetSum IS NOT NULL THEN 1 ELSE 0 END)",
                 "missing_weight_count": "SUM(CASE WHEN t.weightNetSum IS NULL THEN 1 ELSE 0 END)",
-                "container_row_count": f"SUM(CASE WHEN c.cargoName IN ({self.container_codes}) THEN 1 ELSE 0 END)",
-                "missing_quantity_count": f"SUM(CASE WHEN c.cargoName IN ({self.container_codes}) AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END)",
+                **{key: f"SUM({value})" for key, value in self.quality_columns.items()},
                 "negative_value_count": "SUM(CASE WHEN t.weightNetSum < 0 OR t.quantityTotalSum < 0 THEN 1 ELSE 0 END)",
                 "empty_unweighed_count": "SUM(CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum = 0 THEN 1 ELSE 0 END)",
                 "unweighed_unknown_quantity_count": "SUM(CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END)",
@@ -467,7 +544,7 @@ class DashboardRepository:
                     {"AND t.vesselVoyageId = ?" if voyage_id is not None else ""}
                 GROUP BY CAST(t.shiftDate AS date), t.vesselVoyageId, c.cargoName,
                     t.cargoDirectId, t.consigneeId, p.partnerShortName,
-                    u.baseUnitCode, u.baseUnitName, u.TONE, u.KG, mass_conversion.tonne_factor,
+                    t.weightUnitId, u.baseUnitCode, u.baseUnitName, u.TONE, u.KG, mass_conversion.tonne_factor,
                     v.vesselVoyageId, v.rowDeleted, v.isVirtualVesselVoyage,
                     s.vesselId, s.rowDeleted, s.isVirtualVessel,
                     s.vesselName, v.vesselVoyageCode, v.ATA, v.ATD,
@@ -532,14 +609,15 @@ class DashboardRepository:
                 "cargo_name": "COALESCE(c.cargoName, N'Chưa phân loại')", "direction_id": "t.cargoDirectId",
                 "quantity": "t.quantityTotalSum", "quantity_unit": "qu.baseUnitCode",
                 "quantity_unit_name": "qu.baseUnitName", "native_weight": "t.weightNetSum",
+                "unit_id": "CAST(t.weightUnitId AS nvarchar(128))",
+                "vessel_dwt": "s.vesselDWT", "manifest_cargo_name": "mc.cargoName",
                 "unit_code": "COALESCE(u.baseUnitCode, N'UNKNOWN')",
                 "unit_name": "COALESCE(u.baseUnitName, N'Chưa xác định đơn vị')",
                 "tonne_factor": self.tonne_factor_logic, "teu": self.teu_logic,
-                "record_count": "1",
+                "record_count": "1", "distinct_receipt_count": "NULL",
                 "known_weight_count": "CASE WHEN t.weightNetSum IS NOT NULL THEN 1 ELSE 0 END",
                 "missing_weight_count": "CASE WHEN t.weightNetSum IS NULL THEN 1 ELSE 0 END",
-                "container_row_count": f"CASE WHEN c.cargoName IN ({self.container_codes}) THEN 1 ELSE 0 END",
-                "missing_quantity_count": f"CASE WHEN c.cargoName IN ({self.container_codes}) AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END",
+                **self.quality_columns,
                 "negative_value_count": "CASE WHEN t.weightNetSum < 0 OR t.quantityTotalSum < 0 THEN 1 ELSE 0 END",
                 "empty_unweighed_count": "CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum = 0 THEN 1 ELSE 0 END",
                 "unweighed_unknown_quantity_count": "CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END",
@@ -567,10 +645,11 @@ class DashboardRepository:
                 # DISTINCT voyage counts. Raw current facts are never grouped.
                 prior = {key: 'NULL' for key in columns}
                 prior.update({key: columns[key] for key in ('kind', 'terminal_id', 'terminal_name',
-                    'source_voyage_id', 'vessel_id', 'tonne_factor', 'unit_code', 'unit_name')})
+                    'source_voyage_id', 'vessel_id', 'tonne_factor', 'unit_code', 'unit_name', 'unit_id')})
                 prior.update(kind="'comparison'", operation_day='MIN(CAST(t.shiftDate AS date))', latest_operation_at='MAX(t.shiftDate)',
-                             native_weight='SUM(t.weightNetSum)', teu=f'SUM(CAST({self.teu_logic} AS bigint))', record_count='COUNT_BIG(*)')
-                for key in ('known_weight_count', 'missing_weight_count', 'container_row_count', 'missing_quantity_count',
+                             native_weight='SUM(t.weightNetSum)', teu=f'SUM(CAST({self.teu_logic} AS bigint))', record_count='COUNT_BIG(*)',
+                             distinct_receipt_count='COUNT_BIG(DISTINCT t.tallyShiftId)')
+                for key in ('known_weight_count', 'missing_weight_count', *self.quality_columns,
                             'negative_value_count', 'empty_unweighed_count', 'unweighed_unknown_quantity_count', 'missing_weight_with_quantity_count'):
                     prior[key] = f'SUM(CAST({columns[key]} AS bigint))'
                 prior_select = f"""UNION ALL SELECT {', '.join(f'{prior[key]} AS {key}' for key in columns)}
@@ -579,11 +658,10 @@ class DashboardRepository:
                       AND {throughput} AND {self.row_active_filter}
                     GROUP BY t.vesselVoyageId, v.vesselVoyageId, v.rowDeleted, v.isVirtualVesselVoyage,
                         s.vesselId, s.rowDeleted, s.isVirtualVessel,
-                        u.baseUnitCode, u.baseUnitName, u.TONE, u.KG, mass_conversion.tonne_factor"""
+                        t.weightUnitId, u.baseUnitCode, u.baseUnitName, u.TONE, u.KG, mass_conversion.tonne_factor"""
                 params.extend((start, previous_end + timedelta(days=1)))
             parts.append(f"""SELECT {fact_select}
                 {self._source_joins(schema, include_berth=False)}
-                LEFT JOIN {schema}.BaseUnit qu ON t.quantityUnitId = qu.baseUnitId
                 LEFT JOIN {schema}.Shift sh ON t.shiftId = sh.shiftId
                 WHERE t.shiftDate >= ? AND t.shiftDate < ?
                   {'AND t.shiftDate >= ?' if current_start is not None else ''}
@@ -658,6 +736,9 @@ class DashboardRepository:
                 current.append(_normalise_fact(row))
             if comparison_available and (row['kind'] == 'comparison' or not summarized_previous) and previous_start <= operation_day <= previous_end:
                 previous.append(_normalise_fact(row))
+
+        _check_receipt_identities(current)
+        _check_receipt_identities(previous)
 
         def totals(values):
             return {"total_tonnage": values["tonnage"], "total_measured_tonnage": values["tonnage"],
@@ -755,13 +836,15 @@ class DashboardRepository:
         native_groups = defaultdict(list)
         for row in current:
             if not row["mass_unit_known"]:
-                native_groups[(row["terminal_id"], row["unit_code"], row["unit_name"])].append(row)
+                unit_id = row.get("unit_id")
+                native_groups[(row["terminal_id"], str(unit_id) if unit_id is not None else "",
+                               row["unit_code"], row["unit_name"])].append(row)
         native_units = []
-        for (terminal_id, unit_code, unit_name), rows in sorted(native_groups.items()):
+        for (terminal_id, unit_id, unit_code, unit_name), rows in sorted(native_groups.items()):
             known = sum(row["known_native_weight_count"] for row in rows)
             count = sum(int(row["record_count"]) for row in rows)
             native_units.append({"terminal_id": terminal_id, "terminal_name": rows[0]["terminal_name"],
-                                 "unit_code": unit_code, "unit_name": unit_name,
+                                 "unit_id": unit_id or None, "unit_code": unit_code, "unit_name": unit_name,
                                  "value": _number(sum((_decimal(row["native_weight"]) for row in rows), Decimal(0))) if known else None,
                                  "record_count": count, "known_value_rows": known,
                                  "status": "unavailable" if not known else "partial" if known < count else "ready"})
@@ -785,10 +868,15 @@ class DashboardRepository:
             "efficiency": "Chưa xác minh cách tính thời gian làm hàng, ca trùng và đơn vị năng suất.",
             "yard": "Chưa xác minh tồn kho theo từng bãi, thời điểm chốt và đơn vị sức chứa.",
         }
-        warnings = [
-            "Phạm vi qua cảng theo danh mục SANLUONG-QUACANG đã khớp tổng API nguồn ở kỳ đối soát; vẫn cần ký xác nhận với báo cáo sản xuất đã duyệt.",
-            "Tấn chỉ cộng khối lượng có đơn vị khối lượng xác định; TEU cộng theo quy tắc kích cỡ container đã đối chiếu. Các số thiếu không được thay bằng dữ liệu giả.",
-        ]
+        review = receipt_review(current)
+        warnings = []
+        if review["counts"].get("over_dwt"):
+            warnings.append(f"Có {review['counts']['over_dwt']} phiếu vượt DWT khai báo. Cần đối chiếu khối lượng phiếu và trọng tải tàu. Tổng tạm tính vẫn giữ khối lượng nguồn.")
+        if review["counts"].get("zero_weight"):
+            warnings.append(f"Có {review['counts']['zero_weight']} phiếu ghi 0 tấn dù có số lượng dương. Cần đối chiếu chứng từ.")
+        unresolved = sum(int(row.get("unresolved_teu_count") or 0) for row in current)
+        if unresolved:
+            warnings.append(f"Có {unresolved} dòng chưa đủ căn cứ tính TEU do kích cỡ hoặc đơn vị số lượng.")
         missing_weight = sum(int(row.get("missing_weight_count") or 0) for row in current)
         missing_quantity = sum(int(row.get("missing_quantity_count") or 0) for row in current)
         negative_values = sum(int(row.get("negative_value_count") or 0) for row in current)
@@ -814,14 +902,15 @@ class DashboardRepository:
                             **({'comparison': comparison} if comparison != 'previous_period' else {})},
                 "berth_rule_version": BERTH_RULE_VERSION,
                 "previous_period": {**previous_period, "start_date": previous_start.isoformat(), "end_date": previous_end.isoformat(), "record_count": prev["record_count"], "metric_coverage": previous_coverage},
+                "review": review,
                 "sources": source_meta,
                 "metric_coverage": metric_coverage,
                 "unassigned_voyage_totals": _panel_values(_aggregate([row for row in current if row["vessel_id"] is None])),
                 "incomplete_period": end == vietnam_today(),
                 "definitions": {
-                    "tonnage": "Tổng weightNetSum của dòng qua cảng có BaseUnit TAN; KG chỉ đổi theo hệ số chung KG→TAN duy nhất còn hiệu lực trong ConversionUnit. M2, M3, GÀU, LẦN, GIỜ và đơn vị chưa xác định được giữ riêng. Không nhân hệ số container 25/30/3,88. Đây là trọng lượng ghi nhận, không khẳng định cân thực tế hay đã loại vỏ container.",
+                    "tonnage": "Tổng weightNetSum của dòng qua cảng có BaseUnit TAN; KG chỉ đổi khi các hệ số chung KG→TAN đang hiệu lực cùng bằng 0,001. M2, M3, GÀU, LẦN, GIỜ và đơn vị chưa xác định được giữ riêng. Không nhân hệ số container 25/30/3,88. Đây là trọng lượng ghi nhận, không khẳng định cân thực tế hay đã loại vỏ container.",
                     "measured_tonnage": "Trường tương thích, cùng giá trị tổng trọng lượng ghi nhận đã chuẩn hóa về tấn; không phải KPI khối lượng thứ hai.",
-                    "teu": "20F/20E/20R ×1; 40F/40E/40R/45F/45E ×2 theo quantityTotalSum. Các mã khác chưa có quy tắc quy đổi.",
+                    "teu": "Chỉ tính số lượng có đơn vị CONT. Mã 20F/20E/20R nhân 1, mã 40F/40E/40R/45F/45E nhân 2. Phiếu chưa rõ kích cỡ hoặc đơn vị được cảnh báo riêng.",
                     "throughput": "TallyShift đang hoạt động (rowDeleted NULL hoặc 0), cargoDirectId 1 hoặc 2, JobMethod thuộc StatisticsGroupType có mã SANLUONG-QUACANG bằng quan hệ ID đầy đủ trong statisticsGroupTypeIdList. Không tìm theo từ khóa tên phương án.",
                     "production_scope": "Phân loại toàn chuyến theo cầu cập thực tế đầu tiên, ưu tiên ATB rồi ATA. Cầu 5 (berthId 13) tại Cửa Lò thuộc Cầu 5 – Vietsun; cầu khác thuộc Nghệ Tĩnh. Thiếu hoặc mơ hồ về cầu đầu được giữ riêng ở Chưa xác định cầu. Chuyển cầu sau không đổi phân loại.",
                     "vessel_calls": "Số cặp xí nghiệp + vesselVoyageId dương có chuyến và tàu vật lý còn hợp lệ, không ảo/đã xóa, phát sinh dòng qua cảng trong kỳ. Dòng không đủ điều kiện đếm chuyến vẫn giữ trong khối lượng. Không đồng nghĩa số tàu cập cảng.",
@@ -833,7 +922,7 @@ class DashboardRepository:
                     "sources": "latest_operation_at là shiftDate mới nhất của dòng thông qua tại toàn nguồn xí nghiệp, không giới hạn kỳ hoặc phạm vi Nghệ Tĩnh/Vietsun; không phải thời điểm đồng bộ hay sửa dữ liệu. latest_selected_operation_at và record_count chỉ phản ánh kỳ và phạm vi sản lượng đã chọn.",
                     "comparison": ("So sánh phần trăm với khoảng liền trước có cùng số ngày" if comparison == 'previous_period' else
                         "So sánh cùng ngày/tháng năm trước; mỗi mốc 29/02 quy về 28/02, không tự kéo dài tháng 2 năm nhuận") +
-                        "; không tính khi mẫu số bằng 0, không có dữ liệu, hoặc dữ liệu tấn/TEU của một trong hai kỳ chưa đầy đủ.",
+                        ". Không tính khi kỳ trước không dương hoặc chỉ tiêu chưa đủ dữ liệu. Kỳ này không có dòng và kỳ trước dương cho mức giảm 100%, cần kiểm tra tình trạng cập nhật nguồn.",
                     "native_units": "Tổng weightNetSum theo weightUnitId ở từng xí nghiệp; giữ nguyên đơn vị nguồn. Không cộng chung giữa các đơn vị và không diễn giải là tấn.",
                     "consistency": "Các biểu đồ được tổng hợp từ cùng một tập dữ liệu của một câu lệnh SQL; chưa bật snapshot isolation trên nguồn.",
                 },
@@ -845,6 +934,7 @@ class DashboardRepository:
                         "missing_weight_with_quantity_count",
                     )},
                     "missing_quantity_count": missing_quantity,
+                    "unresolved_teu_count": unresolved,
                     "negative_value_count": negative_values,
                     "days_with_records": len({row["operation_day"] for row in current}),
                     "days_without_records": length - len({row["operation_day"] for row in current}),
@@ -875,19 +965,19 @@ class DashboardRepository:
             t.quantityTotalSum AS quantity, qu.baseUnitCode AS quantity_unit,
             qu.baseUnitName AS quantity_unit_name,
             t.weightNetSum AS native_weight, COALESCE(u.baseUnitCode, N'UNKNOWN') AS unit_code,
+            CAST(t.weightUnitId AS nvarchar(128)) AS unit_id, s.vesselDWT AS vessel_dwt,
+            mc.cargoName AS manifest_cargo_name,
             COALESCE(u.baseUnitName, N'Chưa xác định đơn vị') AS unit_name,
             {self.tonne_factor_logic} AS tonne_factor, {self.teu_logic} AS teu,
             1 AS record_count,
             CASE WHEN t.weightNetSum IS NOT NULL THEN 1 ELSE 0 END AS known_weight_count,
             CASE WHEN t.weightNetSum IS NULL THEN 1 ELSE 0 END AS missing_weight_count,
-            CASE WHEN c.cargoName IN ({self.container_codes}) THEN 1 ELSE 0 END AS container_row_count,
-            CASE WHEN c.cargoName IN ({self.container_codes}) AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END AS missing_quantity_count,
+            {', '.join(f'{expression} AS {key}' for key, expression in self.quality_columns.items())},
             CASE WHEN t.weightNetSum < 0 OR t.quantityTotalSum < 0 THEN 1 ELSE 0 END AS negative_value_count,
             CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum = 0 THEN 1 ELSE 0 END AS empty_unweighed_count,
             CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END AS unweighed_unknown_quantity_count,
             CASE WHEN t.weightNetSum IS NULL AND t.quantityTotalSum <> 0 THEN 1 ELSE 0 END AS missing_weight_with_quantity_count
             {self._source_joins(schema, berth_selection='voyage')}
-            LEFT JOIN {schema}.BaseUnit qu ON t.quantityUnitId = qu.baseUnitId
             LEFT JOIN {schema}.Shift sh ON t.shiftId = sh.shiftId
             WHERE t.shiftDate >= ? AND t.shiftDate < ? AND t.vesselVoyageId = ?
               AND {self.throughput_filter.format(schema=schema)} AND {self.row_active_filter}
@@ -950,6 +1040,8 @@ class DashboardRepository:
                 "quantity_unit": row.get("quantity_unit"), "quantity_unit_name": row.get("quantity_unit_name"),
                 "weight": _number(row["native_weight"]) if row.get("native_weight") is not None else None,
                 "weight_unit": row["unit_code"], "weight_unit_name": row["unit_name"],
+                "weight_unit_id": row.get("unit_id"), "review_issues": receipt_issues(row),
+                "vessel_dwt": _number(row["vessel_dwt"]) if row.get("vessel_dwt") is not None else None,
                 "tonnage": values["tonnage"], "teu": values["teu"],
                 "tonnage_status": values["tonnage_status"], "teu_status": values["teu_status"],
                 **_berth_evidence(row, production_scope),
@@ -977,6 +1069,7 @@ class DashboardRepository:
         rows = self._execute_query(query, params)
         if not rows:
             raise VoyageNotFound("Không có tác nghiệp qua cảng của chuyến tàu.")
+        _check_receipt_identities(rows)
         for row in rows:
             day = row["operation_day"]
             row["operation_day"] = day.date() if isinstance(day, datetime) else date.fromisoformat(day[:10]) if isinstance(day, str) else day

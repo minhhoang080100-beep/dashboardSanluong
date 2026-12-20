@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir --upgrade pip==26.2.1 \
     && useradd --create-home --uid 10001 dashboard
 
 # Keep diagnostics, snapshots, and business data out of the runtime image.
-COPY config.py database.py berth_scope.py report_comparison.py repository.py reporting.py snapshot_store.py state_backup.py backup_health.py control_store.py control_api.py manage_users.py workbook_io.py integration.py runtime_entrypoint.py main.py ./
+COPY config.py database.py berth_scope.py report_comparison.py report_quality.py repository.py reporting.py snapshot_store.py state_backup.py backup_health.py control_store.py control_api.py manage_users.py workbook_io.py integration.py runtime_entrypoint.py main.py ./
 COPY business_api.py business_data.py business_adjustments.py business_refresh.py business_files.py business_export.py business_goods.py business_specs.py ./
 COPY corporate_api ./corporate_api
 COPY bravo ./bravo

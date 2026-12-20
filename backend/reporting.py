@@ -17,6 +17,7 @@ if __package__:
     from .snapshot_store import SnapshotStore, SnapshotStorageError, SnapshotStorageCapacity
     from .database import DatabaseUnavailable, DatabaseQueryError
     from .report_comparison import COMPARISON_MODES
+    from .report_quality import receipt_issues
     from .repository import (TERMINALS, PRODUCTION_SCOPES, BERTH_RULE_VERSION, DashboardRepository, VoyageNotFound, _aggregate,
                              _decimal, _number, _panel_values, _timestamp, _voyage_daily_history,
                              dashboard_repo, date_range)
@@ -25,6 +26,7 @@ else:
     from snapshot_store import SnapshotStore, SnapshotStorageError, SnapshotStorageCapacity
     from database import DatabaseUnavailable, DatabaseQueryError
     from report_comparison import COMPARISON_MODES
+    from report_quality import receipt_issues
     from repository import (TERMINALS, PRODUCTION_SCOPES, BERTH_RULE_VERSION, DashboardRepository, VoyageNotFound, _aggregate,
                             _decimal, _number, _panel_values, _timestamp, _voyage_daily_history,
                             dashboard_repo, date_range)
@@ -69,6 +71,9 @@ class _Flight:
     error: Exception | None = None
 
 
+# Change independently of the berth rule when computed metrics or the data
+# retained for a live report change. Durable closed reports are not cache entries.
+REPORT_REVISION = "2026-12-20"
 _OPERATION_FILTERS = frozenset({"all", "with_values", "missing_weight"})
 _ISSUES = frozenset({"all", "missing_weight", "unknown_unit", "negative"})
 _METRIC_OPERATIONS = ("get_report", "get_report_snapshot", "drilldown", "get_voyage_from_report",
@@ -144,6 +149,8 @@ def _operation(row):
         "quantity_unit": row.get("quantity_unit"), "quantity_unit_name": row.get("quantity_unit_name"),
         "weight": _number(row["native_weight"]) if row.get("native_weight") is not None else None,
         "weight_unit": row["unit_code"], "weight_unit_name": row["unit_name"],
+        "vessel_dwt": _number(row["vessel_dwt"]) if row.get("vessel_dwt") is not None else None,
+        "weight_unit_id": row.get("unit_id"), "review_issues": receipt_issues(row),
         "tonnage": values["tonnage"], "teu": values["teu"],
         "tonnage_status": values["tonnage_status"], "teu_status": values["teu_status"],
     }
@@ -286,7 +293,7 @@ class ReportingService:
 
     @staticmethod
     def _storage_key(start, end, terminal, production_scope="nghe_tinh", comparison="previous_period"):
-        base = f"{BERTH_RULE_VERSION}:{production_scope}:{start.isoformat()}:{end.isoformat()}:{terminal}"
+        base = f"{REPORT_REVISION}:{BERTH_RULE_VERSION}:{production_scope}:{start.isoformat()}:{end.isoformat()}:{terminal}"
         return base if comparison == 'previous_period' else f'{base}:comparison:{comparison}'
 
     @staticmethod
@@ -294,7 +301,8 @@ class ReportingService:
         meta = report.get("meta", {})
         scope = meta.get("filters", {}).get("production_scope")
         actual_comparison = meta.get('filters', {}).get('comparison', 'previous_period')
-        return (meta.get("berth_rule_version") == BERTH_RULE_VERSION and isinstance(scope, str) and scope in PRODUCTION_SCOPES
+        return (meta.get("report_revision") == REPORT_REVISION
+                and meta.get("berth_rule_version") == BERTH_RULE_VERSION and isinstance(scope, str) and scope in PRODUCTION_SCOPES
                 and (expected is None or scope == expected) and isinstance(actual_comparison, str)
                 and actual_comparison in COMPARISON_MODES and (comparison is None or actual_comparison == comparison))
 
@@ -376,7 +384,7 @@ class ReportingService:
         if not isinstance(comparison, str) or comparison not in COMPARISON_MODES:
             raise ValueError('Kỳ so sánh không hợp lệ.')
         start, end = date_range(start_date, end_date, terminal)
-        key = ("report", start, end, terminal, production_scope, BERTH_RULE_VERSION, comparison)
+        key = ("report", start, end, terminal, production_scope, BERTH_RULE_VERSION, REPORT_REVISION, comparison)
         comparison_options = {'comparison': comparison} if comparison != 'previous_period' else {}
         with self._lock:
             self._prune(self._clock())
@@ -414,6 +422,7 @@ class ReportingService:
             if any(row.get("production_scope") != production_scope for row in rows):
                 raise DatabaseQueryError()
             report = _enrich_report(deepcopy(data["report"]))
+            report["meta"]["report_revision"] = REPORT_REVISION
             if not self._current_scope(report, production_scope, comparison):
                 raise DatabaseQueryError()
             report_id = uuid4().hex

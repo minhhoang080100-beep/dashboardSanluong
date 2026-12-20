@@ -257,9 +257,18 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
         ('production_scope', 'Phạm vi sản lượng'), ('berth_assignment_status', 'Trạng thái xác định cầu đầu tiên'),
         ('initial_berth_id', 'ID cầu cập đầu tiên'), ('initial_berth_code', 'Mã cầu cập đầu tiên'),
         ('initial_berth_at', 'Thời điểm cập cầu đầu tiên'),
+        ('weight_unit_id', 'ID đơn vị trọng lượng'), ('vessel_dwt', 'Trọng tải tàu (DWT)'),
+        ('review_issues', 'Nội dung cần đối chiếu'),
     ]
     values = []
     berth_status_labels = {'assigned': 'Đã xác định', 'missing': 'Thiếu dữ liệu cầu', 'ambiguous': 'Không xác định duy nhất'}
+    issue_labels = {
+        'over_dwt': 'Vượt DWT khai báo', 'zero_weight': '0 tấn dù có số lượng',
+        'missing_weight': 'Thiếu khối lượng', 'unknown_unit': 'Chưa quy đổi ra tấn',
+        'negative': 'Giá trị âm', 'missing_quantity': 'Thiếu số lượng container',
+        'unknown_size': 'Chưa xác định kích cỡ', 'invalid_quantity_unit': 'Sai đơn vị số lượng container',
+        'unknown_customer': 'Chưa xác định khách hàng',
+    }
     for row in operations:
         exported = []
         for key, _ in columns:
@@ -274,9 +283,11 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
                 value = scope['production_scope_label'] if value is None else PRODUCTION_SCOPE_LABELS.get(value, str(value))
             elif key == 'berth_assignment_status':
                 value = berth_status_labels.get(value, value or 'Chưa lưu bằng chứng phân loại')
+            elif key == 'review_issues' and isinstance(value, list):
+                value = ', '.join(issue_labels.get(code, code) for code in value)
             exported.append(value)
         values.append(exported)
-    _table(sheet, [label for _, label in columns], values, {1: 20, 2: 18, 3: 20, 4: 18, 8: 27, 9: 28, 17: 24, 18: 32, 19: 22, 20: 24, 21: 32})
+    _table(sheet, [label for _, label in columns], values, {1: 20, 2: 18, 3: 20, 4: 18, 8: 27, 9: 28, 17: 24, 18: 32, 19: 22, 20: 24, 21: 32, 22: 24, 23: 21, 24: 58})
     if shifts:
         sheet = book.create_sheet('Theo ca')
         _table(sheet, ['Ngày', 'Ca', 'Xí nghiệp', 'Tấn', 'TEU', 'Dòng tác nghiệp'], [

@@ -818,9 +818,9 @@ def test_voyage_http_contract_serializes_single_fact_set(monkeypatch, client):
 
 def test_container_group_is_shared_by_dashboard_legacy_and_voyage_detail(monkeypatch, client):
     first = operation_row(identifier="1", total=2, weight="2.25")
-    first.update(cargo_name="20E", teu=Decimal(1), container_row_count=1)
+    first.update(cargo_name="20E", quantity=Decimal(1), quantity_unit="CONT", teu=Decimal(1), container_row_count=1)
     second = operation_row(identifier="2", total=2, weight="30")
-    second.update(cargo_name="40F", teu=Decimal(2), container_row_count=1)
+    second.update(cargo_name="40F", quantity=Decimal(1), quantity_unit="CONT", teu=Decimal(2), container_row_count=1)
     monkeypatch.setattr(main.dashboard_repo, "_execute_query", lambda query, params: [dict(first), dict(second)])
     scope = "start_date=2026-09-01&end_date=2026-09-09"
     dashboard_response = client.get(f"/api/dashboard?{scope}&terminal=cua_lo")
