@@ -12,10 +12,11 @@ if __package__:
     from . import business_specs as specs
     from . import business_adjustments as adjustments
     from .business_data import load_report, report_digest
-    from .business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
+    from .business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
+                                   read_invoice_period, historical_report, history_options, partial_archive)
     from .bravo.invoices import matching_lines
     from .bravo.source import document_key
-    from .business_export import export_report
+    from .business_export import export_report, quarter_available
     from .business_goods import goods_catalog
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
@@ -23,10 +24,11 @@ else:
     import business_specs as specs
     import business_adjustments as adjustments
     from business_data import load_report, report_digest
-    from business_refresh import dashboard_report, refresh_if_due, can_lookup_invoices, read_invoice_period
+    from business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
+                                  read_invoice_period, historical_report, history_options, partial_archive)
     from bravo.invoices import matching_lines
     from bravo.source import document_key
-    from business_export import export_report
+    from business_export import export_report, quarter_available
     from business_goods import goods_catalog
     from control_store import ControlError, require_admin, require_scope
     from control_api import InputModel, business_reader, get_store, require_user
@@ -139,8 +141,10 @@ def _manager(user=Depends(require_user)):
     return user
 
 
-def _current(report_id):
+def _current(report_id, year=None):
     report = dashboard_report(load_report())
+    if year is not None and year != report["year"]:
+        report = historical_report(year, report["year"])
     if report["report_id"] != report_id:
         raise ControlError(409, "BUSINESS_REPORT_CHANGED",
                            "Dữ liệu nguồn đã thay đổi. Tải lại báo cáo trước khi tiếp tục.")
@@ -156,32 +160,42 @@ def _month_keys(report):
 
 
 @router.get("/report")
-def business_report(user=Depends(_reader), store=Depends(get_store)):
+def business_report(year: int | None = Query(default=None, ge=1900, le=9999), user=Depends(_reader), store=Depends(get_store)):
     try:
         base = load_report()
     except ControlError as exc:
         if exc.code != "BUSINESS_REPORT_MISSING":
             raise
         base = None
-    data, refresh_status = refresh_if_due(base)
+    # Explicit past years must not trigger a refresh of the active year.
+    data, refresh_status = ((base, None) if year is not None and base and year < base["year"]
+                            else refresh_if_due(base))
     if data is None:
         if refresh_status:
             raise ControlError(503, "BUSINESS_REPORT_UNAVAILABLE",
                                "Chưa tải được dữ liệu từ Bravo. Vui lòng thử lại sau ít phút.")
         raise ControlError(503, "BUSINESS_REPORT_MISSING", "Chưa có dữ liệu báo cáo kinh doanh.")
+    active_year = data["year"]
+    historical = year is not None and year < active_year
+    if historical:
+        data, refresh_status = historical_report(year, active_year, allow_read=True), "archive"
     report = dashboard_report(data)
+    if year is not None and year != report["year"]:
+        raise ControlError(404, "BUSINESS_YEAR_MISSING", f"Chưa có dữ liệu Bravo năm {year}.")
     key = report["report_id"]
-    manage = user["role"] == "admin"
+    manage = not historical and user["role"] == "admin"
     scope = tuple(_month_keys(report).values())
     changes = ([dict(item, report_id=key) for item in adjustments.list_adjustments(store, user, scope)] if manage
                else [dict(item, status="approved") for item in adjustments.approved_amounts(store, scope)])
     public, revision = specs.project(store, report)
     return {"report": public, "can_manage": manage, "adjustments": changes,
-            "can_edit_specs": specs.editor(user), "spec_revision": revision,
-            "spec_ready": "spec_index" in report and can_lookup_invoices(report),
+            "can_edit_specs": not historical and specs.editor(user), "spec_revision": revision,
+            "spec_ready": not historical and "spec_index" in report and can_lookup_invoices(report),
             "goods_catalog": goods_catalog(report),
             "can_lookup_invoices": manage and can_lookup_invoices(report),
-            "refresh_status": refresh_status}
+            "refresh_status": refresh_status, "historical": historical,
+            "archive_incomplete": historical and partial_archive(report),
+            **history_options(active_year)}
 
 
 def _invoice_page(body, rows):
@@ -241,7 +255,7 @@ def _spec_request(body, response, user, store):
     try:
         report = _current(body.report_id)
         try:
-            rows = read_invoice_period(report, body.month)
+            rows = read_invoice_period(report, body.month, spec_details=True)
             verified = specs.verified_rows(report, rows, body.month, body.mode)
         except ControlError:
             raise
@@ -274,19 +288,25 @@ router.add_api_route("/goods/specs", save_specs, methods=["POST"], route_class_o
 
 @router.get("/export")
 def export_business(report_id: str = Query(pattern=r"^[a-f0-9]{64}$"),
+                    year: int | None = Query(default=None, ge=1900, le=9999),
+                    quarter: int | None = Query(default=None, ge=1, le=4),
                     mode: Literal["posted", "issued"] = "posted",
                     month: int = Query(default=0, ge=0, le=12), user=Depends(_reader),
                     spec_revision: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
                     store=Depends(get_store)):
     """Export exactly the source data being viewed, without a second SQL read."""
-    report = _current(report_id)
+    report = _current(report_id, year)
+    if quarter and (month or not quarter_available(report, quarter)):
+        raise ControlError(422, "BUSINESS_INVALID_PERIOD", "Chọn một quý có dữ liệu, không kèm bộ lọc tháng.")
     if month and month not in {m["month"] for m in report["months"]}:
         raise ControlError(422, "BUSINESS_INVALID_PERIOD", "Chưa có số liệu tháng đã chọn.")
-    filename = f'Bravo-{report["year"]}-{month:02d}-{mode}.xlsx' if month else f'Bravo-{report["year"]}-{mode}.xlsx'
+    suffix = f"-Q{quarter}" if quarter else f"-{month:02d}" if month else ""
+    filename = f'Bravo-{report["year"]}{suffix}-{mode}.xlsx'
     public, revision = specs.project(store, report)
     if spec_revision is not None and revision != spec_revision:
         raise ControlError(409, "GOODS_SPEC_CHANGED", "Quy cách đã thay đổi. Tải lại báo cáo trước khi xuất Excel.")
-    return Response(export_report(public, mode, month),
+    payload = export_report(public, mode, month, quarter=quarter) if quarter else export_report(public, mode, month)
+    return Response(payload,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
 

@@ -148,11 +148,14 @@ def invoice_label(group, header, details):
     status = group[0].invoice_status
     if any(type(r.invoice_status) is not int or r.invoice_status != status for r in group):
         return None
-    if 2343 in services and status in (0, 1):
+    if 2343 in services and status in (0, 1, 2):
         return _truck_label(group, header, details)
     if not all(_eligible(row) for row in group):
         return None
-    if status != 1 and not (status == 0 and services == {878, 4596}):
+    # Payment does not change eligibility for the verified KALY and stone
+    # combinations used in the specification editor. Keep other gates intact.
+    paid_review = status == 2 and (1031 in services or services == {933, 935, 1018})
+    if status != 1 and not paid_review and not (status == 0 and services == {878, 4596}):
         return None
     if not all(r.qty and r.qty > 0 and r.amount and r.amount > 0 for r in group):
         return None

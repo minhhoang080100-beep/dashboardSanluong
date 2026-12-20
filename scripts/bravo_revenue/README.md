@@ -26,7 +26,11 @@ python -m scripts.bravo_revenue.refresh --year 2026
 
 ## Mục Kinh doanh trên dashboard
 
-Đăng nhập và mở `/#business`. Các mục Doanh thu và Sản lượng sử dụng chứng từ Bravo của cùng kỳ, từ tháng 1 tới ngày đọc theo giờ Việt Nam. Có thể chọn tất cả các tháng hoặc một tháng, lọc chứng từ đã hạch toán hoặc chỉ hóa đơn đã phát hành.
+Đăng nhập và mở `/#business`. Chọn năm, quý hoặc tháng và lọc theo trạng thái đã hạch toán hoặc đã phát hành. Doanh thu và tấn dịch vụ lấy từ cùng tập hóa đơn. Phần tổng quan chỉ ghép thêm doanh thu khi kỳ khai thác tương ứng với trọn tháng, quý, năm hoặc từ đầu kỳ đến hôm nay, theo giờ Việt Nam. Doanh thu Bravo toàn công ty gồm Cầu 5. Không suy ra doanh thu của một cầu hay một xí nghiệp từ số tổng này.
+
+- **Cần chú ý** phân biệt các dòng đã có tên hàng nhưng thiếu quy cách với các dòng thiếu tên hàng. Chọn cảnh báo để mở đúng bảng và kỳ cần xử lý. Khi xem một quý, chọn tháng cụ thể trước khi bổ sung quy cách, tra cứu hóa đơn hoặc xử lý đề nghị điều chỉnh.
+- **Năm cũ** chỉ cho xem và xuất số liệu. Khi đã bật đồng bộ Bravo và chưa có bản lưu đủ năm, truy vấn theo năm sẽ thử đọc cả 12 tháng một lần và kiểm tra trước khi lưu riêng. Nếu không lấy được đủ tháng, hệ thống giữ bản lưu cũ và cảnh báo hoặc báo chưa có dữ liệu. Số liệu năm hiện hành được lưu riêng. Trạng thái đủ 12 tháng không thay thế việc chốt số liệu của phòng Kinh doanh.
+- **Quý** gồm các tháng liên tiếp đã có dữ liệu từ đầu quý đến tháng đang cập nhật. Excel xuất trang doanh thu và trang tấn dịch vụ cho từng tháng đã chọn. Cột lũy kế từng tháng vẫn tính từ tháng 1, còn trang **DT mặt hàng** chỉ cộng các tháng trong quý. Xuất tệp kiểm tra lại mã báo cáo và phiên bản quy cách, không đọc lại SQL Server.
 
 - **Xuất Excel** xuất hai trang cho mỗi tháng, gồm doanh thu theo khoản mục (nghìn đồng) và số tấn dịch vụ theo mặt hàng. Khi chọn một tháng, mỗi trang vẫn tính lũy kế từ đầu năm. Bến số 5 nằm trong Cửa Lò. Các khoản chưa phân bổ, tấn chưa rõ xí nghiệp và dòng thiếu lượng được hiển thị riêng. Không suy diễn hướng hàng, TEU hoặc tấn thông qua từ số lượng dịch vụ trên hóa đơn.
 - Tệp Excel chứa số gốc Bravo theo đúng phiên bản đang xem. Nếu số liệu đã đổi, tải lại trước khi xuất. **Xuất CSV** lấy toàn bộ bảng theo bộ lọc, kể cả các dòng ngoài trang. **In trang** in trang đang hiển thị.
@@ -49,14 +53,14 @@ Danh mục dùng chung trong `backend/business_goods.py` áp dụng cho báo cá
 Trong **Quản trị → Tài khoản và phân quyền → Sửa quyền**, quản trị viên phụ trách cả hai xí nghiệp chọn **Quyền Kinh doanh → Bổ sung quy cách mặt hàng** cho nhân viên có phạm vi Cửa Lò và Bến Thủy. Nhân viên đăng nhập lại sau khi đổi quyền. Quyền này bao gồm xem báo cáo Kinh doanh và xử lý các dòng chờ xác nhận. Quyền tra cứu toàn bộ hóa đơn và điều chỉnh doanh thu vẫn dành cho quản trị viên. Các tài khoản chỉ xem giữ nguyên quyền.
 
 1. Vào **Kinh doanh → Mặt hàng → Bổ sung quy cách**. Chọn kỳ và trạng thái hóa đơn. Có thể lọc thêm theo tên Bravo và số hóa đơn. Bấm **Xem dòng hóa đơn**.
-2. Kiểm tra ngày, số hóa đơn, xí nghiệp, dịch vụ, số lượng và tiền trước VAT. Bấm **Bổ sung** trên một dòng hoặc đánh dấu các dòng cùng tên và cùng quy cách trên trang rồi bấm **Bổ sung … dòng**. Mỗi lần tối đa 20 dòng.
-3. Chọn quy cách theo chứng từ. Ví dụ, KALY bao 25 kg vào **Hàng bao → Phân bón**, KALY rời vào **Hàng rời → Phân bón rời**. Chỉ chọn Đá trắng hoặc Quặng sắt khi có căn cứ. Nếu chưa đủ thông tin hoặc chưa có loại phù hợp, chọn **Chỉ ghi chú, chờ xác nhận** và ghi thông tin đã biết. Tránh ghi thông tin cá nhân vào ghi chú.
+2. Kiểm tra ngày, số hóa đơn, xí nghiệp, dịch vụ, số lượng và tiền trước VAT. CT hiển thị ký hiệu và số chứng từ khi số trên chứng từ và số đính kèm khớp nhau. Nếu thiếu căn cứ đối chiếu, dashboard hiển thị mã dòng ngắn. Thứ tự dòng tính trước khi lọc theo danh sách dòng đang hoạt động của chứng từ. Bấm **Bổ sung** trên một dòng hoặc đánh dấu các dòng cùng tên và cùng quy cách trên trang rồi bấm **Bổ sung … dòng**. Mỗi lần tối đa 20 dòng.
+3. Chọn quy cách theo chứng từ. Ví dụ, KALY bao 25 kg vào **Hàng bao → Phân bón**, KALY rời vào **Hàng rời → Phân bón rời**. Chỉ chọn Đá trắng hoặc Quặng sắt khi có căn cứ. Với Sulfate, chỉ chọn Phân bón khi đã xác nhận cả loại hàng và quy cách. Sulfate, Sodium Sulfate và Dây Sling đều cho phép chọn **Mặt hàng khác** nếu đã xác minh. Nếu chưa đủ thông tin hoặc chưa có loại phù hợp, chọn **Chỉ ghi chú, chờ xác nhận** và ghi thông tin đã biết. Tránh ghi thông tin cá nhân vào ghi chú.
 4. Bấm **Lưu quy cách**. Phân nhóm có hiệu lực ngay trên bảng mặt hàng, CSV và trang Excel **DT mặt hàng**. Hóa đơn đã phát hành được cập nhật ở cả hai chế độ. Các dòng khác cùng tên, số tiền, VAT và tấn dịch vụ gốc giữ nguyên. Dòng thiếu hẳn tên hàng vẫn ở mục **Chưa xác định**.
 5. Để sửa, chọn **Đã phân nhóm** hoặc **Tất cả**, tra cứu lại và chọn **Sửa**. Có thể hủy bổ sung để đưa dòng về chờ xác nhận. Bấm **Lịch sử** để xem tối đa 5 lần gần nhất. Nếu có người sửa trước hoặc nguồn đã thay đổi, tải lại báo cáo và tra cứu lại trước khi lưu.
 
 Tính năng cần kết nối Bravo để kiểm tra dòng lúc tra cứu và lưu. Khi bật tự cập nhật, lần đọc đầu tiên sau nâng cấp bổ sung dấu kiểm tra một chiều cho từng dòng chờ xác nhận và số dòng có tấn trong tệp nội bộ. Các dấu này không trả về trình duyệt. SQLite quản trị lưu lịch sử bổ sung, người thao tác và phần giá trị của dòng cần phân bổ, không ghi số hóa đơn hay mã chứng từ Bravo vào bảng bổ sung. Dữ liệu này cần được sao lưu cùng cơ sở dữ liệu quản trị và tệp tổng hợp.
 
-Nếu Bravo tạm ngắt, có thể xem và xuất bản tổng hợp gần nhất cùng các quy cách đã khớp. Mỗi lần cập nhật sẽ đối chiếu lại từng dòng. Nếu thông tin nguồn của dòng thay đổi, quy cách cũ ngừng áp dụng cho dòng đó. Hệ thống chỉ cho ghi bổ sung trong dashboard và không sửa hóa đơn Bravo.
+Nếu Bravo tạm ngắt, có thể xem và xuất bản tổng hợp gần nhất cùng các quy cách đã khớp. Mỗi lần cập nhật sẽ đối chiếu lại từng dòng. Nếu chỉ trạng thái thanh toán thay đổi giữa mã 1 và 2, quy cách đã nhập vẫn được áp dụng sau lần cập nhật tiếp theo. Khi thay đổi số hóa đơn, tên hàng, dịch vụ, trị giá, số lượng hoặc chuyển sang trạng thái khác, dòng đó cần được xác nhận lại. Hệ thống chỉ cho ghi bổ sung trong dashboard và không sửa hóa đơn Bravo.
 
 ### Tra cứu hóa đơn chưa xác định mặt hàng
 
@@ -79,7 +83,7 @@ Một số dịch vụ container cần kiểm tra cả chứng từ. Các dòng 
 
 Phí hun trùng container và dịch vụ vun than có thể xác định từ tên, mã dịch vụ và đơn vị phù hợp theo danh mục. Kết quả chỉ áp dụng cho dòng đủ điều kiện. Hai dòng có cùng số tấn vẫn có thể thuộc hai mặt hàng khác nhau. Các lượt cân và bốc xếp của cùng lô được giữ riêng trong tấn dịch vụ.
 
-Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng trống bằng bộ dịch vụ trên cùng chứng từ. Các quy tắc dưới đây xét tài khoản 51131, chứng từ có một bản, trạng thái hóa đơn 1 và các dòng có số lượng, tiền dương. Trường hợp Tôn cuộn và vận chuyển có điều kiện riêng ghi dưới đây. Mã, tên dịch vụ, khoản mục, đơn vị tính và diễn giải phải cùng khớp mẫu. Mã nhóm đã có được ưu tiên. Khi có dấu hiệu mâu thuẫn, dòng trống tiếp tục chờ xác minh.
+Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng trống bằng bộ dịch vụ trên cùng chứng từ. Các quy tắc dưới đây xét tài khoản 51131, chứng từ có một bản, trạng thái hóa đơn 1 và các dòng có số lượng, tiền dương. Riêng Đá rời và KALY chấp nhận cả trạng thái 2 khi đủ các điều kiện cùng loại. Trường hợp Tôn cuộn và vận chuyển có điều kiện riêng ghi dưới đây. Mã, tên dịch vụ, khoản mục, đơn vị tính và diễn giải phải cùng khớp mẫu. Mã nhóm đã có được ưu tiên. Khi có dấu hiệu mâu thuẫn, dòng trống tiếp tục chờ xác minh.
 
 - Đá rời cần đủ ba dòng thuê bãi tập kết đá, thuê kho và bảo vệ (935, 1018, 933). Tháng thuê phải là tháng hạch toán hoặc tháng liền kề. Luôn giữ ngày ghi sổ của Bravo.
 - Cont có thể nhận diện từ cặp 1912 và 1248. Đây là nhóm dịch vụ container, hàng đóng bên trong cần được xác minh riêng. Các chứng từ chỉ có dịch vụ 1838 hoặc chỉ có 4637 phải có dòng khác đã được Bravo gán Cont trực tiếp.
@@ -87,7 +91,7 @@ Một số chứng từ Cửa Lò có thể bổ sung nhóm hàng cho dòng tr�
 - KALY cần đủ các mã 897, 900, 1031 và 1059, có thể thêm 885, mỗi mã xuất hiện một lần. Tấn 897 phải bằng 1059 và tấn tính phí 1031 phải gấp đôi 897. Mã 1059 có thể thuộc 002 hoặc 003. Khi diễn giải xe–kho và xe–tàu đổi chỗ, giữ dòng chưa rõ để xác minh. Các điều kiện này chỉ dùng để nhận diện mặt hàng. Hai dịch vụ qua cầu trong cùng chứng từ vẫn nằm trong nhóm tấn cần kiểm tra.
 - Tôn cuộn cần đúng cặp 878 và 4596, dịch vụ máy tính theo số ca nguyên. Chấp nhận trạng thái 0 hoặc 1 trên cùng chứng từ, vẫn loại trạng thái 0 khỏi báo cáo chỉ lấy hóa đơn đã phát hành.
 
-Riêng cước vận chuyển KALY trên tài khoản 51181, chỉ xét trạng thái 0 hoặc 1, khoản 009. Tiêu đề phải nêu rõ KALY, tên tàu phải trùng với tuyến đường trong đúng một dòng ghi chú 1232 hoặc 1235. Các dòng cước 2343 phải ghi số xe đúng mẫu, có số tấn và tiền dương. Ghi chú có số lượng, doanh thu và thuế đều bằng 0 được giữ nguyên, không gán mặt hàng.
+Riêng cước vận chuyển KALY trên tài khoản 51181, chỉ xét trạng thái 0, 1 hoặc 2, khoản 009. Tiêu đề phải nêu rõ KALY, tên tàu phải trùng với tuyến đường trong đúng một dòng ghi chú 1232 hoặc 1235. Các dòng cước 2343 phải ghi số xe đúng mẫu, có số tấn và tiền dương. Ghi chú có số lượng, doanh thu và thuế đều bằng 0 được giữ nguyên, không gán mặt hàng.
 
 Các dòng bổ sung mang dấu `inferred` để phân biệt với mã có sẵn trên Bravo. Tệp Excel và dữ liệu đối chiếu chuyến chỉ dùng để rà soát bên ngoài hệ thống. Không dùng số tiền đơn lẻ để gán mặt hàng hay tự phân bổ giảm giá.
 

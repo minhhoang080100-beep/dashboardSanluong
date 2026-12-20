@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import re
 import time
 
 if __package__:
@@ -103,7 +104,7 @@ def can_lookup_invoices(report):
         os.getenv(key, "").strip() for key in ("BRAVO_SERVER", "BRAVO_USER", "BRAVO_PASSWORD"))
 
 
-def read_invoice_period(report, month, *, document_number="", document_serial=""):
+def read_invoice_period(report, month, *, document_number="", document_serial="", spec_details=False):
     """Verify the requested period against the exact report without writing a new snapshot."""
     selected = [m for m in report["months"] if not month or m["month"] == month]
     if not selected:
@@ -117,6 +118,8 @@ def read_invoice_period(report, month, *, document_number="", document_serial=""
         if document is None:
             raise ControlError(422, "INVALID_DOCUMENT_FILTER", "Cần số chứng từ và ký hiệu hợp lệ.")
         lookup["document"] = document
+    if spec_details:
+        lookup["spec_details"] = True
     rows = read_sales(report["year"], last, first_month=first, unattended=True,
                       trust_certificate=_trust_bravo_certificate(), timeout_seconds=18, **lookup)
     current = _aggregate_sales(rows, report["year"], first, last, report["asOf"])
@@ -124,7 +127,7 @@ def read_invoice_period(report, month, *, document_number="", document_serial=""
         raise ControlError(409, "BUSINESS_REPORT_CHANGED",
                            "Số tổng hợp và chi tiết Bravo chưa khớp. Vui lòng cập nhật báo cáo.")
     # Check the entire period before narrowing to complete matching documents.
-    if lookup:
+    if "document" in lookup:
         rows = [row for row in rows if row.document_match]
         if len({row.doc for row in rows if (row.account or "").strip() in ACCOUNTS}) > 1:
             raise ControlError(409, "AMBIGUOUS_DOCUMENT",
@@ -205,3 +208,110 @@ def refresh_if_due(base):
         _retry_after[path] = (time.monotonic() + 60, "failed")
         _log.warning("Bravo refresh failed (%s), retaining prior aggregate", type(exc).__name__)
         return base, "failed"
+
+
+def _archives(path):
+    # Only names written by our year rollover / migration, never a user path.
+    pattern = re.compile(re.escape(path.stem) + r"\.([0-9]{4})\.([0-9a-f]{64})(?:\.full)?\.json")
+    if path.parent.is_dir():
+        for item in path.parent.iterdir():
+            match = pattern.fullmatch(item.name)
+            if match and not item.is_symlink() and item.is_file():
+                yield int(match[1]), match[2], item
+
+
+def _archived_report(path, year):
+    candidates = []
+    for saved_year, key, file in _archives(path):
+        if saved_year != year:
+            continue
+        data = load_report(file)
+        if data["year"] != year or data["report_id"] != key:
+            raise ControlError(503, "BUSINESS_ARCHIVE_INVALID", "Cần kiểm tra lại bản lưu năm đã chọn.")
+        candidates.append(dashboard_report(data))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda r: (datetime.strptime(r["asOf"], TIME_FORMAT),
+                                          len(r["months"]), "spec_index" in r, r["report_id"]))
+
+
+def _history_enabled(path):
+    interval = os.getenv("DASHBOARD_BRAVO_REFRESH_MINUTES", "").strip()
+    return (interval.isdecimal() and len(interval) <= 4 and 5 <= int(interval) <= 1440
+            and path.suffix.lower() == ".json" and not path.is_symlink()
+            and all(os.getenv(key, "").strip() for key in ("BRAVO_SERVER", "BRAVO_USER", "BRAVO_PASSWORD")))
+
+
+def history_options(active_year):
+    path = report_path()
+    years = {active_year}
+    try:
+        years.update(year for year, _, _ in _archives(path) if 1900 <= year < active_year)
+    except OSError:
+        _log.warning("Cannot enumerate prior Bravo years")
+    return dict(active_year=active_year, available_years=sorted(years, reverse=True),
+                can_read_history=_history_enabled(path))
+
+
+def partial_archive(report):
+    # The last sync may have run before the final December invoice was posted.
+    return len(report["months"]) < 12 or datetime.strptime(report["asOf"], TIME_FORMAT).year <= report["year"]
+
+
+def historical_report(year, active_year, *, allow_read=False):
+    """Read an immutable aggregate. Never refresh, replace or downgrade the active year."""
+    path = report_path()
+    now = datetime.now(VIETNAM)
+    missing = ControlError(404, "BUSINESS_YEAR_MISSING", f"Chưa có dữ liệu Bravo năm {year}.")
+    if not 1900 <= year < active_year or year >= now.year:
+        raise missing
+    saved = None
+    try:
+        saved = _archived_report(path, year)
+        if saved and not partial_archive(saved):
+            return saved
+        if not allow_read or not _history_enabled(path):
+            if saved:
+                return saved
+            raise missing
+        with report_lock(path):
+            saved = _archived_report(path, year)
+            if saved and not partial_archive(saved):
+                return saved
+            rows = read_sales(year, 12, first_month=1, unattended=True,
+                              trust_certificate=_trust_bravo_certificate(), timeout_seconds=18)
+            data = _aggregate_sales(rows, year, 1, 12, now.strftime(TIME_FORMAT))
+            if not data:
+                raise missing
+            if len(data["months"]) != 12:
+                raise ControlError(409, "BUSINESS_YEAR_INCOMPLETE",
+                                   f"Bravo chưa có đủ 12 tháng năm {year}. Chưa lưu báo cáo năm.")
+            data["spec_index"] = build_index(rows)
+            if saved and any(new["posted"][k] < old["posted"][k]
+                             for old, new in zip(saved["months"], data["months"]) for k in ("docs", "lines")):
+                # Keep a longer prior snapshot visible until the source reduction is verified.
+                return saved
+            payload = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            parse_report(payload.encode("utf-8"))
+            key = report_digest({k: data[k] for k in ("year", "labels", "months", "spec_index")})
+            # The data key excludes asOf. A final read may have the same content
+            # as an earlier December archive. Preserve both timestamps.
+            archive = path.with_name(f"{path.stem}.{year}.{key}.full.json")
+            if archive.exists() or archive.is_symlink():
+                raise RefreshError("Archive already exists")
+            save(archive, payload)
+            return load_report(archive)
+    except ControlError:
+        if saved:
+            return saved
+        raise
+    except RefreshError:
+        if saved:
+            return saved
+        raise ControlError(409, "BUSINESS_REPORT_BUSY", "Đang cập nhật Bravo. Vui lòng thử lại sau.") from None
+    except Exception as exc:
+        _log.warning("Bravo archive unavailable (%s)", type(exc).__name__)
+        if saved:
+            return saved
+        raise ControlError(503, "BUSINESS_ARCHIVE_UNAVAILABLE",
+                           f"Chưa đọc được đầy đủ dữ liệu Bravo năm {year}. Vui lòng thử lại.") from None

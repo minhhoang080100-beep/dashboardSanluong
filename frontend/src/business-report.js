@@ -37,11 +37,29 @@ export function monthTons(stats) {
   return known(Object.values(stats.audit.goods), (g) => g.tonQty);
 }
 
+export function businessQuarters(report) {
+  const stamp = (report.provisionalAsOf || report.asOf)?.match(/(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!stamp || Number(stamp[3]) < report.year) return [];
+  const cutoff = Number(stamp[3]) === report.year ? Number(stamp[2]) : 12;
+  const present = new Set([...report.months, ...(report.provisional || [])].map(m => m.month));
+  const options = [];
+  for (let q = 1; q <= 4; q++) {
+    const first = q * 3 - 2, last = Math.min(q * 3, cutoff);
+    const months = [first, first + 1, first + 2].filter(m => present.has(m));
+    if (months.length && months.length === last - first + 1 && months.every((m, i) => m === first + i)) {
+      const partial = Number(stamp[3]) === report.year && cutoff === last;
+      options.push({value:'Q' + q, number:q, first, last, label:'Quý ' + q + (partial ? ' · Tạm tính' : '')});
+    }
+  }
+  return options;
+}
+
 export function businessSelection(snapshot, choice) {
   const {report, can_manage: manage} = snapshot;
   const sameYear = choice?.year === report.year;
   const wanted = String(choice?.month ?? '');
-  const present = [...report.months, ...(report.provisional || [])].some((m) => String(m.month) === wanted);
+  const present = [...report.months, ...(report.provisional || [])].some((m) => String(m.month) === wanted)
+    || businessQuarters(report).some((q) => q.value === wanted);
   const tab = ['overview', 'revenue', 'volume', 'goods', 'invoices', ...(manage ? ['adjustments'] : [])].includes(choice?.tab)
     ? choice.tab : 'overview';
   return {
@@ -89,8 +107,12 @@ export function selectReport(snapshot, period, mode) {
   for (const m of report.provisional || []) if (!byMonth.has(m.month)) byMonth.set(m.month, m);
   const periods = [...byMonth.values()].sort((a, b) => a.month - b.month);
   if (!periods.length) return null;
-  const selected = periods.some((m) => String(m.month) === period) ? period : '';
-  const months = periods.filter((m) => !selected || String(m.month) === selected);
+  const quarters = businessQuarters(report);
+  const quarter = quarters.find((q) => q.value === period);
+  const selected = quarter || periods.some((m) => String(m.month) === period) ? period : '';
+  const months = periods.filter((m) => quarter
+    ? m.month >= quarter.first && m.month <= quarter.last
+    : !selected || String(m.month) === selected);
   const changes = adjustments.filter((a) => a.status === 'approved' && mode === 'posted'
     && months.some((m) => m.month === a.month));
   const stats = months.map((m) => m[mode]);
@@ -100,8 +122,8 @@ export function selectReport(snapshot, period, mode) {
   const name = days.length === 1 ? days[0] : days[0] + ' – ' + days.at(-1).slice(-2);
   return {
     goodsPaths: revenuePaths(snapshot.goods_catalog, stats),
-    specRevision: snapshot.spec_revision,
-    report, periods, changes, mode, months, stats, audit, period: selected, name: name + '/' + report.year,
+    specRevision: snapshot.spec_revision, historical: snapshot.historical, quarters, quarter,
+    report, periods, changes, mode, months, stats, audit, period: selected, name: (quarter ? quarter.label + ' · ' : '') + name + '/' + report.year,
     asOf: report.provisionalAsOf || report.asOf,
     net: pull(stats, 'net'), vat: pull(stats, 'vat'), docs: pull(stats, 'docs'), lines: pull(stats, 'lines'),
     plus: pull(changes, 'net'), taxPlus: pull(changes, 'vat'),
@@ -438,8 +460,10 @@ export function businessTable(ctx, view, combined = false, filter = {}) {
   return {...model, warning: ctx.revenueNotes.warning};
 }
 
-export function workbookPath({mode, period, report, specRevision}) {
-  const query = new URLSearchParams({mode, month: period || '0', report_id: report.report_id});
+export function workbookPath({mode, period, report, specRevision, quarter, historical}) {
+  const query = new URLSearchParams({mode, month: quarter ? '0' : period || '0', report_id: report.report_id});
+  if (quarter) query.set('quarter',quarter.number);
+  if (historical) query.set('year',report.year);
   if (specRevision) query.set('spec_revision',specRevision);
   return '/business/export?' + query.toString();
 }

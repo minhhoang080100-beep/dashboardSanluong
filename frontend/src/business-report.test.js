@@ -2,6 +2,32 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { businessCsv, businessSelection, businessTable, invoiceCounts, formatValue, monthLabel, monthTons, selectReport, signed, workbookPath } from './business-report.js';
 
+test('quarter scopes all rows and pins the archive and spec revision on export', () => {
+  const snapshot = fixture();
+  const {report} = snapshot;
+  report.months = Array.from({length:7}, (_,i)=>({...report.months[0], month:i+1}));
+  report.asOf='08:00 ngày 20/07/'+report.year;
+  delete report.provisional;
+  snapshot.historical = true;
+  snapshot.spec_revision='b'.repeat(64);
+  const choice = businessSelection(snapshot, {year:report.year, month:'Q2'});
+  assert.equal(choice.month,'Q2');
+  const selected = selectReport(snapshot,choice.month,'posted');
+  assert.deepEqual(selected.months.map(m=>m.month),[4,5,6]);
+  assert.equal(selected.net,300);
+  assert.equal(selected.missingLines,3);
+  assert.equal(selected.changes.length,0);
+  assert.deepEqual(selected.quarters.map(q=>q.value),['Q1','Q2','Q3']);
+  assert.match(selected.quarters[2].label,/Tạm tính/);
+  const query = new URL(workbookPath(selected), 'https://dashboard.test').searchParams;
+  assert.equal(query.get('year'),String(report.year));
+  assert.equal(query.get('quarter'),'2');
+  assert.equal(query.get('month'),'0');
+  assert.equal(query.get('spec_revision'),snapshot.spec_revision);
+  report.months.splice(4,1);
+  assert.equal(businessSelection(snapshot,{year:report.year,month:'Q2'}).unavailable,true);
+});
+
 function fixture() {
   const jan = {
     month: 1,

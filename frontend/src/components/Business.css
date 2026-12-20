@@ -104,6 +104,8 @@
 .biz-root .biz-head .biz-actions { align-items: end; }
 .biz-root .biz-head label { display:grid; min-width:0; gap:4px; font-weight:600; font-size:12px; }
 .biz-root .biz-head select { margin:0; min-width:0; width:100%; }
+.biz-year-input { display:flex; align-items:end; gap:6px; grid-column:1 / -1; flex-wrap:wrap; }
+.biz-root .biz-head .biz-year-input input { width:88px; min-height:44px; padding:6px; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--border-color); border-radius:11px; }
 .biz-root .biz-head button, .biz-root .biz-head select { min-width:44px; min-height:44px; }
 .biz-root .biz-head button[aria-label="Tải lại"] { padding-inline:10px; }
 .biz-root .biz-head button span, .biz-export-scope { display:none; }
@@ -215,7 +217,12 @@
 @media (max-width: 690px) {
   .biz-root .biz-head .biz-actions { display:grid; gap:7px; grid-template-columns:minmax(0,1fr) auto; }
   .biz-root .biz-head label { width:100%; }
-  .biz-root .biz-head label + label { grid-column:1; grid-row:2; }
+  .biz-root .biz-head label { grid-column:1; }
+  .biz-root .biz-head label:nth-of-type(2) { grid-row:2; }
+  .biz-root .biz-head label:nth-of-type(3) { grid-row:3; grid-column:1 / -1; }
+  .biz-root .biz-head .biz-year-input ~ label:nth-of-type(1) { grid-row:2; }
+  .biz-root .biz-head .biz-year-input ~ label:nth-of-type(2) { grid-row:3; }
+  .biz-root .biz-head .biz-year-input ~ button[aria-label="Tải lại"] { grid-row:2; grid-column:2; }
   .biz-root .biz-head label + label ~ button[aria-label="Tải lại"] { grid-column:2; grid-row:1; }
   .biz-root .biz-head select { padding-inline:8px; font-size:13px; }
   .biz-root .biz-head button.biz-accent { font-size:12px; padding:6px 8px; }
@@ -261,6 +268,9 @@
 .biz-goods-info { display: grid; gap: 6px; margin: 0 0 14px; font-size: 13px; color: var(--biz-muted); }
 .biz-goods-info p { margin: 0; line-height: 1.5; }
 .biz-goods-info .biz-actions { justify-content: flex-start; flex-wrap: wrap; }
+.biz-quarter-actions { gap:10px; flex-wrap:wrap; margin-block:12px; }
+.biz-quarter-actions .biz-actions { flex-wrap:wrap; }
+@media print { .biz-quarter-actions { display:none; } }
 .biz-goods-info .biz-actions button { white-space: normal; min-height: 40px; }
 @media print { .biz-goods-info .biz-actions { display: none; } }
 .biz-goods-groups .biz-scroll tbody tr:nth-child(6) > * { border-top: 2px solid var(--border-color); }

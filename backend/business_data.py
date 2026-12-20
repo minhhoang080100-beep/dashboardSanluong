@@ -298,11 +298,13 @@ def _spec_index(index, months):
         names = index.get(str(m["month"]), {})
         _check(isinstance(names, dict))
         for name, block in names.items():
-            _fields(block, "keys tons")
+            _fields(block, "keys tons", "payment_keys")
             keys, counts = block["keys"], block["tons"]
+            peers = block.get("payment_keys", [])
             _check(name and isinstance(keys, list) and len(keys) == m["posted"]["audit"]["goods"][name]["lines"])
+            _check(isinstance(peers, list) and len(peers) <= m["issued"]["audit"]["goods"].get(name, {}).get("lines", 0))
             _check(isinstance(counts, list) and len(counts) == 2)
-            for key in keys:
+            for key in (*keys, *peers):
                 _check(isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key) and key not in seen)
                 seen.add(key)
             for mode, count in zip(("posted", "issued"), counts):
@@ -396,7 +398,7 @@ def report_digest(data):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def load_report() -> dict:
+def load_report(path=None) -> dict:
     """Read either private format. The UI only consumes the Bravo projection."""
     if __package__:
         from .control_store import ControlError
@@ -404,7 +406,8 @@ def load_report() -> dict:
         from control_store import ControlError
 
     try:
-        path = report_path()
+        if path is None:
+            path = report_path()
         if not path.is_file():
             raise FileNotFoundError
         with path.open("rb") as handle:

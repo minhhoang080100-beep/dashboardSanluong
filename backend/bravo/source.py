@@ -56,7 +56,8 @@ LEFT JOIN dbo.B20Item AS service ON service.Id=d.ItemId
 ORDER BY h.Id,d.Id
 """
 SALES_SQL = _SALES_QUERY.format(header_fields="", lookup_fields="")
-# Fixed projection for document lookups only. No search value is sent to SQL.
+# Only for document lookups and the restricted specification editor.
+# No search value is sent to SQL.
 _DOCUMENT_SQL = _SALES_QUERY.format(
     header_fields=" h.DocNo, h.AtchDocNo, h.DocSerialNo,",
     lookup_fields=" h.DocNo AS doc_no, h.AtchDocNo AS attachment_no, h.DocSerialNo AS doc_serial,",
@@ -73,12 +74,12 @@ def document_key(number, serial):
     return None
 
 
-def _matches_document(row, wanted):
-    if not wanted or not isinstance(row.doc_serial, str):
-        return False
+def _verified_document(row):
+    if not isinstance(row.doc_serial, str):
+        return None
     serial = row.doc_serial.strip()
-    return (document_key(row.doc_no, serial) == wanted
-            and document_key(row.attachment_no, serial) == wanted)
+    key = document_key(row.doc_no, serial)
+    return key if key and document_key(row.attachment_no, serial) == key else None
 
 
 def _quoted(value):
@@ -86,7 +87,7 @@ def _quoted(value):
 
 
 def read_sales(year, last_month, *, first_month=1, trust_certificate=False, unattended=False,
-               timeout_seconds=30, document=None):
+               timeout_seconds=30, document=None, spec_details=False):
     """Read posted sales for the inclusive month range, through today in Vietnam."""
     if (any(type(v) is not int for v in (year, first_month, last_month))
             or not 1 <= first_month <= last_month <= 12):
@@ -131,12 +132,15 @@ def read_sales(year, last_month, *, first_month=1, trust_certificate=False, unat
             with closing(conn.cursor()) as cursor:
                 cursor.execute(CATALOGUE_SQL)
                 catalogue = cursor.fetchall()
-                cursor.execute(_DOCUMENT_SQL if document else SALES_SQL, start, end)
+                cursor.execute(_DOCUMENT_SQL if document or spec_details else SALES_SQL, start, end)
                 rows = cursor.fetchall()
+        if spec_details and not document:
+            documents = {r.doc: ref for r in rows if (ref := _verified_document(r))}
+            return classify(rows, catalogue, spec_documents=documents)
         if not document:
             return classify(rows, catalogue)
         # Retain only a match flag, never raw document numbers or serials.
-        matched = {r.doc for r in rows if _matches_document(r, document)}
+        matched = {r.doc for r in rows if _verified_document(r) == document}
         return classify(rows, catalogue, matched_docs=matched)
     except pyodbc.Error as error:
         # Never include the connection string or server diagnostics in the report.

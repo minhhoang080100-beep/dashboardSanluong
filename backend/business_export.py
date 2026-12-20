@@ -1,5 +1,6 @@
 """Export the selected Bravo snapshot without importing office workbooks."""
 from collections import defaultdict
+from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
 from textwrap import wrap
@@ -10,9 +11,11 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.page import PageMargins
 
 if __package__:
+    from .business_data import TIME_FORMAT
     from .bravo.model import PUBLISHED
     from .business_goods import MISSING, PRIMARY_GROUPS, TEMPLATE_TYPES, classify_goods, row_sort_key
 else:
+    from business_data import TIME_FORMAT
     from bravo.model import PUBLISHED
     from business_goods import MISSING, PRIMARY_GROUPS, TEMPLATE_TYPES, classify_goods, row_sort_key
 
@@ -311,11 +314,18 @@ def _sales_row(sheet, row, labels, amounts, level):
         _write(sheet, row, col, value, align="right", fmt=NUMBER if col == 8 else "#,##0", style=style)
 
 
-def _goods_sheet(book, report, mode, month, periods):
+def _goods_sheet(book, report, mode, month, periods, quarter=None):
     sheet = _base_sheet(book, "DT mặt hàng", [30, 31, 36, 12, 23, 22, 23, 19])
     sheet.sheet_properties.outlinePr.summaryBelow = False
     _write(sheet, 1, 3, "DOANH THU THEO NHÓM HÀNG VÀ LOẠI HÀNG", span=6, style="title")
     period = f"THÁNG {month:02d}" if month else f"LŨY KẾ ĐẾN THÁNG {report['months'][-1]['month']:02d}"
+    if quarter:
+        first = 3 * quarter - 2
+        last = first + len(periods) - 1
+        period = f"QUÝ {quarter} · THÁNG {first:02d} – {last:02d}"
+        stamp = datetime.strptime(report["asOf"], TIME_FORMAT)
+        if (stamp.year, stamp.month) == (report["year"], last):
+            period += " (TẠM TÍNH)"
     _write(sheet, 2, 3, f"{period} NĂM {report['year']}", span=6, style="title")
     _write(sheet, 3, 1, f"Bravo. {MODES[mode]}. Cập nhật lúc {report['asOf']}. "
            "Số liệu gốc chưa gồm điều chỉnh trên dashboard.", span=6, style="note", align="left")
@@ -346,22 +356,36 @@ def _goods_sheet(book, report, mode, month, periods):
     sheet.row_dimensions[row].height = 26
 
 
-def export_report(report, mode, month) -> bytes:
+def quarter_available(report, quarter):
+    stamp = datetime.strptime(report["asOf"], TIME_FORMAT)
+    last = min(quarter * 3, stamp.month) if stamp.year == report["year"] else quarter * 3
+    return (stamp.year >= report["year"] and last >= quarter * 3 - 2
+            and [m["month"] for m in report["months"] if quarter * 3 - 2 <= m["month"] <= quarter * 3]
+            == list(range(quarter * 3 - 2, last + 1)))
+
+
+def export_report(report, mode, month, *, quarter=None) -> bytes:
     """Produce a fixed, formula-free snapshot. Month 0 includes all monthly tabs."""
     if mode not in MODES or type(month) is not int or not 0 <= month <= 12:
         raise ValueError("Bộ lọc báo cáo không hợp lệ.")
-    selected = [row for row in report["months"] if not month or row["month"] <= month]
-    if not selected or (month and selected[-1]["month"] != month):
+    if quarter is not None and (type(quarter) is not int or not 1 <= quarter <= 4 or month
+                                or not quarter_available(report, quarter)):
+        raise ValueError("Kỳ báo cáo không hợp lệ.")
+    first = 3 * quarter - 2 if quarter else month or 1
+    last = 3 * quarter if quarter else month or 12
+    # Monthly sheets retain year-to-date figures, while the goods sheet is scoped to the selection.
+    selected = [row for row in report["months"] if row["month"] <= last]
+    if not selected or selected[-1]["month"] < first:
         raise ValueError("Chưa có dữ liệu tháng yêu cầu.")
     book = Workbook()
     book.remove(book.active)
     periods = []
     for row in selected:
         periods.append(row[mode])
-        if not month or row["month"] == month:
+        if row["month"] >= first:
             _revenue_sheet(book, report, mode, row["month"], periods)
             _quantity_sheet(book, report, mode, row["month"], periods)
-    _goods_sheet(book, report, mode, month, periods[-1:] if month else periods)
+    _goods_sheet(book, report, mode, month, periods[first-1:], quarter)
     output = BytesIO()
     book.save(output)
     return output.getvalue()

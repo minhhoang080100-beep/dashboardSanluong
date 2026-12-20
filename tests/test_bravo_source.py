@@ -81,6 +81,22 @@ def test_only_document_search_reads_verified_number_and_serial(odbc, monkeypatch
     classify.assert_called_once_with(rows, [], matched_docs={1, 2})
 
 
+def test_editor_reads_only_verified_document_pairs_without_a_lookup_filter(odbc, monkeypatch):
+    rows = [SimpleNamespace(doc=i, doc_no=number, attachment_no=attachment, doc_serial=serial)
+            for i, (number, attachment, serial) in enumerate((
+                ("000724", "724", " Qa/26 "), ("123", "999", "QA/26"),
+                ("123", "123", "free text"), ("123", "123", None), (None, "724", "A"),
+            ))]
+    cursor = odbc.return_value.cursor.return_value
+    cursor.fetchall.side_effect = [[], rows]
+    classify = Mock(return_value=[])
+    monkeypatch.setattr(source, "classify", classify)
+    source.read_sales(2024, 2, unattended=True, spec_details=True)
+    sql = cursor.execute.call_args.args[0]
+    assert "h.DocSerialNo AS doc_serial" in sql and "724" not in sql
+    classify.assert_called_once_with(rows, [], spec_documents={0: ("724", "QA/26")})
+
+
 @pytest.mark.parametrize("year,first,last,stop", [
     (2024, 2, 2, date(2024, 3, 1)),
     (2025, 10, 12, date(2026, 1, 1)),

@@ -694,3 +694,86 @@ def test_spec_unissued_bulk_and_issued_bags_survive_unrelated_refresh(api, spec_
         ]
     assert feb["posted"]["goods_splits"]["KALY"][0]["net"] == 100
     assert "goods_splits" not in feb["issued"]
+
+
+@pytest.mark.parametrize(("original", "next_status"), [(1, 2), (2, 1)])
+def test_legacy_spec_survives_payment_change_and_can_be_reset(api, spec_data, invoices, original, next_status):
+    import json
+    from backend import business_data
+
+    # Simulate old reports with exact status fingerprints only.
+    for i in (-3, -2):
+        invoices.rows[i] = invoices.rows[i]._replace(invoice_status=original)
+    old = spec_data.refresh()
+    old.pop("report_id")
+    for names in old["spec_index"].values():
+        for block in names.values():
+            block.pop("payment_keys", None)
+    business_data.report_path().write_text(json.dumps(old), encoding="utf-8")
+    spec_data.query["report_id"] = business_data.load_report()["report_id"]
+    first, _ = _spec_lines(api, spec_data)
+    saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, first)).json()
+    for i in (-3, -2):
+        invoices.rows[i] = invoices.rows[i]._replace(invoice_status=next_status)
+    fresh = spec_data.refresh()
+    spec_data.query.update(report_id=fresh["report_id"], spec_revision=saved["spec_revision"])
+    shown = api.client.get(REPORT, headers=spec_data.admin)
+    assert "payment_keys" not in shown.text
+    for mode in ("posted", "issued"):
+        current = shown.json()["report"]["months"][0][mode]
+        assert current["goods_splits"] == saved["report"]["months"][0][mode]["goods_splits"]
+        assert current["invoiceStatuses"] == fresh["months"][0][mode]["invoiceStatuses"]
+    line, = _spec_lines(api, spec_data, state="done")
+    assert not line["changed"] and not line["history"][0]["previous_source"]
+    reset = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, line, option="reset"))
+    assert reset.status_code == 200 and reset.json()["report"]["months"] == fresh["months"]
+
+
+def test_payment_equivalence_does_not_cover_adjustments_cancellations_or_changed_values(api, spec_data, invoices):
+    first, _ = _spec_lines(api, spec_data)
+    saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, first)).json()
+    base = invoices.rows[-3:-1]
+    for status, changes in ((0, {}), (3, {}), (4, {}), (6, {}), (7, {}),
+                            (2, {"invoice_number": "NEW-21"}), (2, {"qty": 5})):
+        invoices.rows[-3:-1] = [r._replace(invoice_status=status, **changes) for r in base]
+        fresh = spec_data.refresh()
+        shown = api.client.get(REPORT, headers=spec_data.admin).json()
+        assert shown["report"]["months"] == fresh["months"]
+        row, _ = _spec_lines(api, spec_data, report_id=fresh["report_id"], spec_revision=saved["spec_revision"])
+        assert row["changed"] and row["history"][0]["previous_source"] and not row["option"]
+
+
+def test_spec_document_and_line_ordinal_stay_in_the_private_editor(api, spec_data, invoices, caplog):
+    for i in (-3, -2):
+        invoices.rows[i] = invoices.rows[i]._replace(spec_document=("789654", "QA/26"))
+    first, second = _spec_lines(api, spec_data)
+    assert invoices.calls[-1][2]["spec_details"] is True
+    assert [(line["document_number"], line["document_serial"], line["ordinal"]) for line in (first, second)] == [
+        ("789654", "QA/26", 1), ("789654", "QA/26", 2)]
+    assert not ({"doc", "line", "account", "attachment_no", "header_description", "detail_description"} & set(first))
+    february, = _spec_lines(api, spec_data, month=2)
+    assert february["number"] is None and february["document_number"] is None and february["ordinal"] == 1
+    saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, first))
+    report = api.client.get(REPORT, headers=spec_data.admin)
+    regular = api.client.post(INVOICES, headers=spec_data.admin, json={"report_id": spec_data.query["report_id"]})
+    assert "spec_details" not in invoices.calls[-1][2]
+    assert all(res.status_code == 200 for res in (saved, report, regular))
+    for text in (saved.text, report.text, regular.text, caplog.text):
+        assert "789654" not in text and "QA/26" not in text
+
+
+def test_special_goods_require_explicit_choices_without_automatic_fertilizer_assignment(api, spec_data, invoices):
+    for i, source in enumerate(("SULFATE", "Sodium Sulfate", "Dây Sling"), 6):
+        invoices.rows[i] = invoices.rows[i]._replace(cargo_name=source)
+    spec_data.query["report_id"] = spec_data.refresh()["report_id"]
+    for name in ("Sodium Sulfate", "Dây Sling", "SULFATE"):
+        line, = _spec_lines(api, spec_data, source=name)
+        assert line["option"] == "" and not line["history"]
+        if name != "SULFATE":
+            bad = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, line, option="bulk"))
+            assert bad.status_code == 422
+        option = "bag50" if name == "SULFATE" else "other"
+        saved = api.client.post(SPECS, headers=spec_data.admin, json=_spec_update(spec_data, line, option=option)).json()
+        spec_data.query["spec_revision"] = saved["spec_revision"]
+        split, = saved["report"]["months"][0]["issued"]["goods_splits"][name]
+        assert split["type"] == ("Phân bón" if name == "SULFATE" else "Mặt hàng khác")

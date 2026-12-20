@@ -44,6 +44,9 @@ def test_only_document_match_flag_survives_classification():
     assert [line.document_match for line in matched] == [True, True, False]
     assert [line._replace(document_match=False) for line in matched] == regular
     assert "private-serial" not in str(matched) and "000724" not in str(matched)
+    editor = classify(raw, CATALOGUE, spec_documents={1: ("724", "QA/26")})
+    assert [r.spec_document for r in editor] == [("724", "QA/26"), ("724", "QA/26"), None]
+    assert [r._replace(spec_document=None) for r in editor] == regular
 
 
 def test_only_verified_group_alias_can_resolve_outside_the_goods_tree():
@@ -400,6 +403,16 @@ def test_whole_kaly_invoice_requires_matching_movements_and_does_not_decide_thro
     assert paired(SHIP, *(dict(l, invoice_status=0) for l in KALY_BILL))[0].commodity is None
 
 
+@pytest.mark.parametrize("heading,parts,expected", [
+    (SHIP, KALY_BILL, 2125), ("Cước thuê bãi tháng 02/2026", RENTAL, 2130),
+])
+def test_paid_pending_cargo_still_requires_the_exact_combination(heading, parts, expected):
+    paid = [dict(p, invoice_status=2) for p in parts]
+    assert all(r.commodity == expected and r.invoice_status == 2 for r in paired(heading, *paid))
+    for change in (dict(invoice_status=1), dict(service_name="Khác"), dict(amount=-1), dict(qty=0)):
+        assert not any(r.commodity for r in paired(heading, paid[0] | change, *paid[1:]))
+
+
 def test_coils_keep_original_issue_status_and_need_the_matching_machine_service():
     a, b = COIL_BILL
     for status in (0, 1):
@@ -435,6 +448,7 @@ def test_kaly_trucks_require_a_matching_route_and_exclude_the_zero_value_note(no
     assert [r.commodity for r in result] == [2125, None, 2125]
     assert result[1].cargo_issue == "values" and result[1].cargo_source is None
     assert all(r.invoice_status == 0 for r in result)
+    assert paired(header, dict(truck, invoice_status=2), dict(note, invoice_status=2))[0].commodity == 2125
     assert paired(header, truck, truck)[0].commodity is None
     assert paired(header, truck, note, note)[0].commodity is None
     for change in (dict(amount=1), dict(tax=1), dict(qty=1), dict(account="51131"),

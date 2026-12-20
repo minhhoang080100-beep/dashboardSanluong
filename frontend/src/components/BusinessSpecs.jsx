@@ -7,6 +7,12 @@ import './BusinessSpecs.css';
 
 const day = (line) => line.date.split('-').reverse().join('/');
 const number = (line) => line.number ? 'HĐ ' + line.number : 'Chưa có số HĐ';
+function reference(line) {
+  const document = line.document_number && line.document_serial
+    ? 'CT ' + line.document_serial + ' / ' + line.document_number
+    : 'Mã dòng ' + line.key.slice(0, 8).toUpperCase();
+  return line.ordinal ? document + ' · Dòng ' + line.ordinal : document;
+}
 const label = (line) => line.option ? line.history[0].label : line.changed ? 'Nguồn đã thay đổi' : 'Chờ xác nhận';
 
 function Specification({lines, options, onDismiss, onSave, busy}) {
@@ -38,7 +44,8 @@ function Specification({lines, options, onDismiss, onSave, busy}) {
       <h3 id="spec-title">{first.option ? 'Sửa quy cách' : 'Bổ sung quy cách'} · {first.source}</h3>
       <p>{lines.length} dòng · {fmt(lines.reduce((sum,l)=>sum+l.net,0))} đồng trước VAT</p>
       <div className="spec-summary">{lines.map((item)=><p key={item.key}>
-        <strong>{number(item)}</strong> · {day(item)} · {sites[item.unit]}<br/>
+        <strong>{number(item)}</strong> · {reference(item)}<br/>
+        {day(item)} · {sites[item.unit]} ·{' '}
         {item.service} · {fmt(item.quantity)} {item.uom} · {fmt(item.net)} đ
       </p>)}</div>
       <label>Quy cách hoặc loại hàng
@@ -147,7 +154,7 @@ export default function BusinessSpecs({ctx, ready, busy, onClose, onSave, onForb
       <button type="button" onClick={onClose} className="biz-link"><ArrowLeft size={16}/>Về bảng mặt hàng</button>
     </div>
     {!ready ? <p className="biz-warning">Cần bản cập nhật mới từ Bravo để xác minh từng dòng hóa đơn. Tải lại báo cáo khi kết nối sẵn sàng.</p> : <>
-      <p className="biz-note">Tra cứu các mặt hàng đã có tên Bravo nhưng thiếu quy cách hoặc loại hàng. Có thể chọn nhiều dòng cùng tên và cùng quy cách trên một trang.</p>
+      <p className="biz-note">Chỉ chọn cùng lúc các dòng cùng tên và cùng quy cách. CT là ký hiệu và số chứng từ đã đối chiếu trên Bravo. Thứ tự dòng tính trước khi lọc. Khi thiếu thông tin chứng từ, dùng mã dòng để phân biệt.</p>
       <form className="biz-row spec-filters" onSubmit={(e)=>{e.preventDefault();setMessage('');search(1);}}>
         <label>Tên trên Bravo<select {...update('source')}><option value="">Tất cả mặt hàng</option>
           {sources.map((name)=><option key={name} value={name}>{name}</option>)}</select></label>
@@ -172,10 +179,10 @@ export default function BusinessSpecs({ctx, ready, busy, onClose, onSave, onForb
         {result.lines.map((line)=>{
           const selected=picked.includes(line);
           return <article className={'spec-item'+(selected?' is-picked':'')} key={line.key}>
-            <label><input type="checkbox" aria-label={'Chọn '+line.source+' · '+number(line)}
+            <label><input type="checkbox" aria-label={'Chọn '+line.source+' · '+number(line)+' · '+reference(line)}
               checked={selected} disabled={disabled || !!line.option || (picked.length>0 && picked[0].source!==line.source)}
               onChange={()=>setPicked(selected ? picked.filter((i)=>i!==line) : [...picked,line])}/>
-              <span><b>{line.source}</b><small>{number(line)}</small></span>
+              <span><b>{line.source}</b><small>{number(line)}</small><small className="spec-ref">{reference(line)}</small></span>
             </label>
             <div>{day(line)} · {sites[line.unit]}<small>{line.service || 'Chưa rõ dịch vụ'} · {fmt(line.quantity)} {line.uom}</small></div>
             <div className="spec-money">{fmt(line.net)} đ<small>Trước VAT</small></div>

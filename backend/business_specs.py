@@ -32,6 +32,7 @@ _FERTILIZER = {
 }
 _NOTE = "Ghi thêm thông tin, vẫn chờ xác nhận"
 _RESET = "Đưa về chờ xác nhận"
+_OTHER = {"other": ("Mặt hàng khác", OTHER, "Mặt hàng khác")}
 
 
 def choices(source):
@@ -40,6 +41,12 @@ def choices(source):
         return {}
     if kind == "Phân bón chưa rõ quy cách":
         return _FERTILIZER
+    if kind == "Sulfate":
+        # A generic chemical name does not establish use as a fertilizer or its packaging.
+        return {**{key: (f"Phân bón · {label}", group, cargo)
+                   for key, (label, group, cargo) in _FERTILIZER.items()}, **_OTHER}
+    if kind in ("Sodium Sulfate", "Dây Sling"):
+        return _OTHER
     if kind == "Quặng":
         return {"iron": ("Quặng sắt", BULK, "Quặng sắt")}
     if kind.startswith("Đá"):
@@ -63,7 +70,11 @@ def require_editor(user):
 
 
 def _pending(rows):
+    ordinal, previous = 0, None
     for r in rows:
+        # SQL orders all active lines by document then line, before any report filters.
+        ordinal = ordinal + 1 if previous == r.doc else 1
+        previous = r.doc
         source = (r.cargo_name or "").strip() if r.commodity is not None else ""
         unit = ACCOUNTS.get((r.account or "").strip())
         if (not unit or getattr(r, "cargo_source", None) == "service"
@@ -72,13 +83,19 @@ def _pending(rows):
         key = report_digest(["Bravo-HD", r.booked.year, str(r.doc), str(r.line)])
         qty = str(Decimal(str(r.qty))) if r.qty is not None else None
         uom = (r.uom or "").strip()
-        # Changes in a label, invoice, amount, service, status or quantity invalidate this line only.
-        fingerprint = report_digest([
+        # Keep the original fingerprint so existing entries and snapshots remain usable.
+        # Only 1 and 2 are the same issued invoice before and after payment.
+        fields = [
             key, r.booked.isoformat(), str(getattr(r, "invoice_number", None)), r.invoice_status,
             r.account, r.category, str(r.service), r.service_name, str(r.commodity), source,
             getattr(r, "cargo_source", None), qty, uom, dong(r.amount), dong(r.tax),
-        ])
-        yield r, dict(line_key=key, fingerprint=fingerprint, source=source,
+        ]
+        fingerprint = report_digest(fields)
+        payment_peer = None
+        if type(r.invoice_status) is int and r.invoice_status in (1, 2):
+            fields[3] = 2 if r.invoice_status == 1 else 1
+            payment_peer = report_digest(fields)
+        yield r, dict(line_key=key, fingerprint=fingerprint, payment_peer=payment_peer, ordinal=ordinal, source=source,
                       year=r.booked.year, month=r.booked.month, issued=is_published(r.invoice_status),
                       net=dong(r.amount), vat=dong(r.tax), tons=qty if normalize_unit(uom) == "tấn" else None)
 
@@ -93,6 +110,8 @@ def _index(pending):
     for _, item in pending:
         block = index.setdefault(str(item["month"]), {}).setdefault(item["source"], {"keys": [], "tons": [0, 0]})
         block["keys"].append(item["fingerprint"])
+        if item["payment_peer"]:
+            block.setdefault("payment_keys", []).append(item["payment_peer"])
         if item["tons"] is not None:
             block["tons"][0] += 1
             block["tons"][1] += int(item["issued"])
@@ -152,7 +171,8 @@ def project(store, report):
     revision = _revision(latest)
     if not latest or not index:
         return public, revision
-    verified = {key for names in index.values() for block in names.values() for key in block["keys"]}
+    verified = {key for names in index.values() for block in names.values()
+                for key in (*block["keys"], *block.get("payment_keys", ()))}
     active = defaultdict(list)
     for item in latest.values():
         if item["fingerprint"] not in verified or item["option"] not in choices(item["source"]):
@@ -181,16 +201,26 @@ def verified_rows(report, rows, month, mode):
                            "Cần cập nhật báo cáo từ Bravo trước khi bổ sung quy cách.")
     index = {m: block for m, block in report["spec_index"].items() if not month or int(m) == month}
     pending = list(_pending(rows))
-    if _index(pending) != index:
+    current = _index(pending)
+    # Snapshots written before the payment fix retain only exact fingerprints.
+    for m, names in current.items():
+        for name, block in names.items():
+            if "payment_keys" not in index.get(m, {}).get(name, {}):
+                block.pop("payment_keys", None)
+    if current != index:
         _conflict()
     return [(r, item) for r, item in pending if mode == "posted" or item["issued"]]
 
 
-def _event(entry, fingerprint):
+def _matches(entry, item):
+    return entry["fingerprint"] in (item["fingerprint"], item["payment_peer"])
+
+
+def _event(entry, item):
     kind = choices(entry["source"]).get(entry["option"])
     return dict(label=kind[0] if kind else (_NOTE if entry["option"] == "note" else _RESET),
                 note=entry["note"], by=entry["created_by_name"], at=_iso(entry["created_at"]),
-                previous_source=entry["fingerprint"] != fingerprint)
+                previous_source=not _matches(entry, item))
 
 
 def page(store, user, year, rows, body, size, expected=None):
@@ -212,7 +242,7 @@ def page(store, user, year, rows, body, size, expected=None):
                 continue
             key = item["line_key"]
             entry = latest.get(key)
-            changed = entry is not None and entry["fingerprint"] != item["fingerprint"]
+            changed = entry is not None and not _matches(entry, item)
             option = entry["option"] if entry and not changed else ""
             available = choices(name)
             resolved = option in available
@@ -223,11 +253,13 @@ def page(store, user, year, rows, body, size, expected=None):
             if not (body.page - 1) * size < total <= body.page * size:
                 continue
             options[name] = [dict(code=k, label=v[0], group=v[1], type=v[2]) for k, v in available.items()]
-            history = [_event(e, item["fingerprint"]) for e in db.execute(
+            history = [_event(e, item) for e in db.execute(
                 """SELECT * FROM business_goods_specs WHERE year=? AND line_key=? ORDER BY id DESC LIMIT 5""",
                 (year, key))]
+            document, serial = getattr(r, "spec_document", None) or (None, None)
             entries.append(dict(
                 key=key, version=entry["id"] if entry else 0, source=name, number=number,
+                document_number=document, document_serial=serial, ordinal=item["ordinal"],
                 date=r.booked.strftime("%Y-%m-%d"), unit=ACCOUNTS[r.account.strip()],
                 service=(r.service_name or "").strip(), quantity=float(r.qty) if r.qty is not None else None,
                 uom=(r.uom or "").strip(), net=item["net"], history=history,
@@ -256,7 +288,7 @@ def save(store, user, year, rows, body):
             if (previous["id"] if previous else 0) != selected[key]:
                 _conflict()
             if body.option == "reset" and (not previous or previous["option"] == "reset"
-                                          or previous["fingerprint"] != item["fingerprint"]):
+                                          or not _matches(previous, item)):
                 _conflict()
             db.execute("""
                 INSERT INTO business_goods_specs (

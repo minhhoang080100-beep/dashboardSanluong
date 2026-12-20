@@ -76,6 +76,7 @@ def synthetic_invoices(folder):
             commodity=None if i == 1 else 34, cargo_name=None if i == 1 else "KALY",
             cargo_source=None, cargo_issue="unmatched" if i == 1 else None,
             document_match=document == ("76543", "QA/26") and i < 3,
+            spec_document=("76543", "QA/26") if kwargs.get("spec_details") and i < 3 else None,
         ) for i in (1, 2, 3)]
 
     path = folder / "synthetic.json"
@@ -207,17 +208,21 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
             expect(page.locator(".biz-metric strong").first).to_have_text(formatted(net))
             return page
 
-        def workbook(page, month, mode):
+        def workbook(page, month, mode, quarter=None):
             with page.expect_download(timeout=15000) as event:
                 page.get_by_role("button", name="Xuất Excel", exact=True).click()
             assert event.value.suggested_filename.endswith(".xlsx")
             params = exports[-1].copy()
+            if quarter:
+                assert params.pop("quarter") == [str(quarter)]
             assert len(params.pop("spec_revision")[0]) == 64
             assert params == {"mode": [mode], "month": [str(month)], "report_id": [report["report_id"]]}
             with event.value.path().open("rb") as file:
                 book = load_workbook(file, read_only=True, data_only=True)
                 try:
                     selected = [m for m in report["months"] if not month or m["month"] == month]
+                    if quarter:
+                        selected = [m for m in selected if (m["month"]-1)//3+1 == quarter]
                     assert book.sheetnames == [title for m in selected for title in
                                                (f"T{m['month']:02d}.{report['year']}", f"SL {m['month']:02d}")] + ["DT mặt hàng"]
                     assert book["DT mặt hàng"]["E6"].value == sum(m[mode]["net"] for m in selected)
@@ -258,6 +263,8 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
             with patch.object(business_api, "_PAGE_SIZE", 20):
                 panel.get_by_role("button", name="Xem dòng hóa đơn").click()
                 expect(panel.locator("article")).to_have_count(2)
+                expect(panel.locator("article").first).to_contain_text("CT QA/26 / 76543 · Dòng 2")
+                expect(panel.locator("article").last).to_contain_text("Mã dòng")
                 for width in (1440, 390, 320):
                     staff.set_viewport_size({"width":width,"height":960})
                     panel.scroll_into_view_if_needed()
@@ -269,6 +276,7 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
                 panel.locator("article input").last.check()
                 panel.get_by_role("button", name="Bổ sung 2 dòng").click()
                 dialog = staff.locator(".spec-dialog")
+                expect(dialog).to_contain_text("CT QA/26 / 76543 · Dòng 2")
                 dialog.locator("select").select_option("bag25")
                 dialog.locator("input").fill("Phiếu giao hàng mẫu")
                 expect(dialog).to_contain_text("Hàng bao")
@@ -304,13 +312,21 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
         expect(page.locator(".biz-switch button")).to_have_text(
             ["Tổng quan", "Doanh thu", "Tấn dịch vụ", "Mặt hàng", "Hóa đơn", "Điều chỉnh"])
         expect(page.locator(".biz-overview")).to_be_visible()
-        expect(period.locator("option")).to_have_count(len(report["months"]) + 1)
+        expect(period.locator('option:not([value^=Q])')).to_have_count(len(report["months"]) + 1)
         expect(page.locator(".biz-bars button")).to_have_count(len(report["months"]))
         expect(page.get_by_role("button", name="Đối chiếu", exact=True)).to_have_count(0)
         expect(page.get_by_role("button", name="Kỳ chưa có Excel", exact=True)).to_have_count(0)
         expect(invoice_status).to_have_value("posted")
         expect(page.locator(".biz-metric span", has_text="Số chứng từ")).to_be_visible()
         snapshot(page, "tong-quan")
+        if len(report["months"]) >= 6:
+            period.select_option("Q2")
+            expected = sum(m["posted"]["net"] for m in report["months"][3:6])
+            expect(page.locator(".biz-metric strong").first).to_have_text(formatted(expected))
+            expect(page.locator(".biz-bars button")).to_have_count(3)
+            workbook(page, 0, "posted", quarter=2)
+            snapshot(page, "quy-2")
+            period.select_option("")
         expect(page.locator('.top-nav a[href="#business"]')).to_have_attribute("aria-current", "page")
         page.get_by_role("button", name="Tấn hóa đơn", exact=True).click()
         expect(page.locator(".biz-trend h3")).to_have_text("Tấn dịch vụ trên hóa đơn")
@@ -325,7 +341,7 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
         if unknown:
             missing_lines = sum(item["lines"] for _, item in unknown)
             missing_net = sum(item["net"] for _, item in unknown)
-            issue = page.locator(".biz-checks button").first
+            issue = page.locator(".biz-checks button", has_text="dòng chưa rõ mặt hàng")
             expect(issue).to_contain_text(formatted(missing_lines) + " dòng chưa rõ mặt hàng")
             expect(issue).to_contain_text(formatted(missing_net))
             issue.click()
