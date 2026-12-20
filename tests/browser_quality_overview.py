@@ -26,6 +26,7 @@ FILTERS = dict(start_date="2026-04-01", end_date="2026-06-30", terminal="all", p
 def operations(filters):
     assert filters == FILTERS
     report = fixture(filters, cua_lo_tonnage=0)
+    report["overview"].update(tonnage_status="partial", trend_tonnage=None)
     report["meta"]["generated_at"] = "2026-07-31T08:00:00+07:00"
     base = dict(operation_day=date(2026, 4, 1), vessel_id="101", unit_code="TAN", mass_unit_known=True,
                 quantity=1, quantity_unit="Kiện", cargo_name="Hàng kiểm thử", customer_id=1)
@@ -98,6 +99,7 @@ def check(browser, name, width, height):
     pending = alerts.locator("button", has_text="3 dòng chờ xác nhận quy cách")
     expect(pending).to_contain_text("1.500 đ trước VAT")
     expect(page.locator(".exec-money-value")).to_contain_text("1.600")
+    expect(page.locator(".exec-metrics .kpi-primary .kpi-caution")).to_have_text("Số tấn tạm tính")
     expect(page.locator(".exec-bars button")).to_have_count(3)
     alerts.evaluate("e => e.scrollIntoView({block:'center'})")
     capture(page, name + "-overview")
