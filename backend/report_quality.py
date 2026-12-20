@@ -33,6 +33,37 @@ def receipt_issues(row):
     return issues
 
 
+def receipt_note(row, issues):
+    """Point to the supporting record to check, without guessing a value."""
+    if not issues:
+        return None
+    unit = (row.get("unit_code") or "").strip().upper()
+    quantity_unit = (row.get("quantity_unit") or "").strip().upper()
+    notes = []
+    if "over_dwt" in issues:
+        notes.append("Đối chiếu DWT hồ sơ tàu, phiếu cân và đơn vị khối lượng.")
+    if "unknown_size" in issues or "invalid_quantity_unit" in issues:
+        notes.append("Kiểm tra cỡ và đơn vị trên bảng kê container trước khi tính TEU.")
+    if "unknown_unit" in issues:
+        if quantity_unit == "TAN" and _positive(row.get("quantity")):
+            notes.append("Số lượng ghi TAN, cột khối lượng dùng đơn vị khác. Đối chiếu phiếu cân.")
+        elif unit == "GIO" and row.get("quantity") == 0 and row.get("native_weight") == 0:
+            notes.append("Cả hai cột bằng 0. Kiểm tra đây có phải dòng chờ của ca.")
+        elif unit == "GIO" and quantity_unit == "XE":
+            notes.append("Kiểm tra đơn vị giờ đi kèm số xe và phiếu cân gốc.")
+        else:
+            notes.append("Cần phiếu cân hoặc căn cứ quy đổi đã duyệt để tính tấn.")
+    if "zero_weight" in issues or "missing_weight" in issues:
+        if quantity_unit in {"GIO", "VỎ BỊCH"}:
+            notes.append("Kiểm tra công việc phụ và phạm vi ghi nhận tấn.")
+        else:
+            notes.append("Đối chiếu khối lượng với chứng từ gốc.")
+    if "unknown_customer" in issues:
+        notes.append("Thiếu mã khách trên phiếu." if row.get("customer_id") in (None, "", "0", 0)
+                     else "Có mã khách. Kiểm tra tên trong danh mục cùng xí nghiệp.")
+    return " ".join(notes) or None
+
+
 def receipt_review(rows):
     counts = Counter()
     total = 0
@@ -68,6 +99,7 @@ def receipt_review(rows):
                for key in ("native_weight", "tonnage", "vessel_dwt", "quantity")},
             "operation_day": row["operation_day"].isoformat(), "id": str(row["id"]),
             "voyage_id": row.get("vessel_id"), "issues": issues,
+            "review_note": receipt_note(row, issues),
         })
     return {"total": total, "truncated": total > len(samples), "counts": dict(counts),
             "over_dwt_tonnage": float(over_dwt_tonnage), "rows": samples}

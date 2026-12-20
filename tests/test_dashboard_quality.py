@@ -128,6 +128,69 @@ def test_zero_quantity_slots_are_preserved_without_implying_a_container_movement
     assert mixed["meta"]["review"]["counts"] == {"invalid_quantity_unit": 1, "missing_quantity": 1}
 
 
+@pytest.mark.parametrize(("cargo", "unit"), [("Khác", "CONT"), ("45F", "CONT"), ("20F", "GIO"), ("40E", "CAI")])
+def test_empty_container_slots_do_not_invalidate_measured_tonnes(cargo, unit):
+    slot = dict(fact(1, cargo=cargo, quantity="0", weight=None), quantity_unit=unit)
+    actual = fact(2, cargo="40F", quantity="3", weight="90")
+    report = dashboard(slot, actual)
+    assert report["overview"]["record_count"] == 2
+    assert report["overview"]["total_tonnage"] == 90 and report["overview"]["total_teu"] == 6
+    for panel in (report["overview"], report["voyages"][0], report["daily_history"][0]):
+        assert panel["tonnage_status"] == panel["teu_status"] == "ready"
+    assert report["meta"]["metric_coverage"]["tonnage"] == {
+        "status": "ready", "known_rows": 1, "eligible_rows": 1, "empty_container_rows": 1,
+        "missing_weight_rows": 0, "excluded_native_rows": 0,
+    }
+    assert report["meta"]["data_quality"]["missing_weight_count"] == 1
+    assert report["meta"]["data_quality"]["empty_unweighed_count"] == 1
+    assert report["meta"]["review"]["total"] == 0
+    assert slot["native_weight"] is None and slot["tonnage"] is None
+    alone = dashboard(slot)
+    assert alone["overview"]["total_tonnage"] is None
+    assert alone["overview"]["tonnage_status"] == "unavailable"
+    assert alone["meta"]["metric_coverage"]["tonnage"]["eligible_rows"] == 0
+
+
+def test_only_explicit_unused_tonne_slots_are_removed_from_coverage():
+    slot = dict(fact(1, cargo="Khác", quantity="0", weight=None), quantity_unit="CONT")
+    bulk = fact(2, quantity="0", weight=None)
+    unknown = fact(3, cargo="20F", quantity=None, weight=None)
+    positive = dict(fact(4, cargo="Khác", quantity="1", weight=None), quantity_unit="CONT")
+    kg = dict(fact(5, cargo="20F", quantity="0", weight=None, unit="KG"), tonne_factor=Decimal(".001"))
+    invalid = dict(fact(6, cargo="20F", quantity="0", weight=None), quantity_unit=None)
+    native = fact(7, cargo="40E", quantity="0", weight=None, unit="M3")
+    bad_factor = dict(fact(8, cargo="20F", quantity="0", weight=None), tonne_factor=None)
+    report = dashboard(slot, bulk, unknown, positive, kg, invalid, native, bad_factor, fact(9))
+    assert report["meta"]["metric_coverage"]["tonnage"] == {
+        "status": "partial", "eligible_rows": 6, "known_rows": 1, "empty_container_rows": 1,
+        "missing_weight_rows": 5, "excluded_native_rows": 2,
+    }
+    assert report["meta"]["review"]["counts"]["unknown_size"] == 1
+    assert report["meta"]["review"]["counts"]["missing_weight"] == 1
+    assert report["overview"]["record_count"] == 9
+
+
+def test_grouped_previous_period_excludes_only_the_counted_container_slots():
+    repo = DashboardRepository()
+    previous = dict(fact(1, day=11, weight="40"), id=None, kind="comparison", quantity=None,
+                    record_count=3, known_weight_count=1, missing_weight_count=2, empty_container_count=2)
+    report = dashboard(fact(2, weight="60"), previous)
+    assert report["overview"]["trend_tonnage"] == 50
+    coverage = report["meta"]["previous_period"]["metric_coverage"]["tonnage"]
+    assert coverage["status"] == "ready" and coverage["empty_container_rows"] == 2
+    previous["empty_container_count"] = 1
+    incomplete = dashboard(fact(2, weight="60"), previous)
+    assert incomplete["overview"]["trend_tonnage"] is None
+    assert incomplete["meta"]["previous_period"]["metric_coverage"]["tonnage"]["missing_weight_rows"] == 1
+    predicate = repo.quality_columns["empty_container_count"]
+    raw, _ = repo._report_query(DAY, DAY, "cua_lo", current_start=DAY, previous_end=DAY)
+    grouped, _ = repo._fact_query(DAY, DAY, "cua_lo")
+    voyage, _ = repo._operation_query(DAY, DAY, "cua_lo", 1)
+    assert f"{predicate} AS empty_container_count" in raw and f"{predicate} AS empty_container_count" in voyage
+    assert f"SUM(CAST({predicate} AS bigint)) AS empty_container_count" in raw
+    assert f"SUM({predicate}) AS empty_container_count" in grouped
+
+
 def test_unknown_units_same_label_are_separate_and_kg_requires_consistent_evidence():
     rows = [dict(fact(i, weight=str(i), unit="UNKNOWN"), unit_id=str(10+i)) for i in (1, 2)]
     rows.append(dict(fact(3, unit="KG"), unit_id="1", tonne_factor=Decimal("1")))
@@ -175,4 +238,20 @@ def test_review_is_bounded_and_terminal_qualified_and_excel_contains_all_reasons
     outside = next(cell for cell in sheet["X"] if cell.value == "Vượt DWT khai báo")
     assert sheet.cell(outside.row, 23).value == 5
     assert sheet.cell(outside.row, 22).value == "9"
+    assert "DWT" in sheet.cell(outside.row, 25).value
+    assert sum(cell.value == "Thiếu mã khách trên phiếu." for cell in sheet["Y"]) == 502
     book.close()
+
+
+def test_review_instructions_distinguish_missing_customer_and_mixed_units():
+    report = dashboard(
+        dict(fact(1, customer="53", unit="GÀU"), quantity=117, quantity_unit="TAN", customer_name="Chưa xác định"),
+        dict(fact(2, customer="0", unit="GIO", weight="0"), quantity=0),
+    )
+    by_id = {r["id"]: r for r in report["meta"]["review"]["rows"]}
+    assert "Số lượng ghi TAN" in by_id["1"]["review_note"]
+    assert "danh mục cùng xí nghiệp" in by_id["1"]["review_note"]
+    assert "Cả hai cột bằng 0" in by_id["2"]["review_note"]
+    assert "Thiếu mã khách" in by_id["2"]["review_note"]
+    assert all(row["tonnage"] is None for row in by_id.values())
+    assert report["overview"]["total_tonnage"] is None

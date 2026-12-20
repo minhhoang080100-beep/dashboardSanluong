@@ -484,6 +484,7 @@ test('review keeps overlapping issues and same receipt numbers across terminals,
 
 test('review rejects out-of-scope receipts, duplicate source IDs and malformed issue fields', () => {
   for (const mutate of [
+    (review) => { review.rows[0].review_note = {}; },
     (review) => { review.rows[0].terminal_id = 'no_terminal'; },
     (review) => { review.rows[0].operation_day = '2026-08-31'; },
     (review) => { review.rows[0].id = '102'; },
@@ -532,6 +533,8 @@ test('CSV distinguishes source and filter dates, unresolved TEU, native unit IDs
   data.meta.source_read_at = '2026-09-08T13:30:00Z';
   data.meta.sources = [{ name: 'Cửa Lò', latest_operation_at: '2026-09-10T00:00:00', latest_selected_operation_at: '2026-09-02T00:00:00', record_count: 3 }];
   data.meta.metric_coverage = { teu: { container_rows: 5, known_rows: 4, missing_quantity_rows: 1 } };
+  data.meta.metric_coverage.tonnage = { empty_container_rows: 15, eligible_rows: 10, known_rows: 9, missing_weight_rows: 1, excluded_native_rows: 2 };
+  data.meta.review.rows[0].review_note = 'Đối chiếu phiếu cân.';
   data.native_units = ['44', '45'].map((unit_id) => ({ terminal_id: 'cua_lo', terminal_name: 'Cửa Lò', unit_id, unit_code: 'UNKNOWN', unit_name: 'Chưa xác định', value: null, record_count: 1 }));
   const csv = dashboardCsv(validateDashboard(data, filters));
   assert.ok(csv.includes('"Tổng số phiếu","3","Số phiếu có trong tệp","2"'));
@@ -539,6 +542,8 @@ test('CSV distinguishes source and filter dates, unresolved TEU, native unit IDs
   assert.ok(csv.includes(formatTimestamp(data.meta.source_read_at)));
   assert.ok(csv.includes('"Cửa Lò","2026-09-10","2026-09-02","3"'));
   assert.ok(csv.includes('"Chưa tính được TEU","1"'));
+  assert.ok(csv.includes('"Ô container trống tách riêng","15"'));
+  assert.ok(csv.includes('"Đối chiếu phiếu cân."'));
   assert.ok(csv.includes('Kỳ chưa chốt'));
   for (const unit of ['44', '45']) assert.ok(csv.includes(`"Cửa Lò","${unit}","UNKNOWN","Chưa xác định",""`));
 });

@@ -174,6 +174,7 @@ function DataQuality({ meta, voyages }) {
       return <div key={key}><dt>{label}</dt><dd>
         Đã tính {formatNumber(coverage.known_rows, 0)} / {formatNumber(key === 'teu' ? coverage.container_rows : coverage.eligible_rows, 0)} bản ghi thuộc phạm vi
         {coverage.excluded_native_rows > 0 && ` · ${formatNumber(coverage.excluded_native_rows, 0)} bản ghi đơn vị khác`}
+        {coverage.empty_container_rows > 0 && ` · ${formatNumber(coverage.empty_container_rows, 0)} ô container có số lượng 0 và khối lượng trống được tách riêng`}
         {coverage.missing_quantity_rows > 0 && ` · ${formatNumber(coverage.missing_quantity_rows, 0)} bản ghi chưa tính được TEU`}
       </dd></div>;
     })}</dl>

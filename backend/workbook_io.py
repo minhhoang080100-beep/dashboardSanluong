@@ -259,6 +259,7 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
         ('initial_berth_at', 'Thời điểm cập cầu đầu tiên'),
         ('weight_unit_id', 'ID đơn vị trọng lượng'), ('vessel_dwt', 'Trọng tải tàu (DWT)'),
         ('review_issues', 'Nội dung cần đối chiếu'),
+        ('review_note', 'Hướng kiểm tra'),
     ]
     values = []
     berth_status_labels = {'assigned': 'Đã xác định', 'missing': 'Thiếu dữ liệu cầu', 'ambiguous': 'Không xác định duy nhất'}
@@ -287,7 +288,7 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
                 value = ', '.join(issue_labels.get(code, code) for code in value)
             exported.append(value)
         values.append(exported)
-    _table(sheet, [label for _, label in columns], values, {1: 20, 2: 18, 3: 20, 4: 18, 8: 27, 9: 28, 17: 24, 18: 32, 19: 22, 20: 24, 21: 32, 22: 24, 23: 21, 24: 58})
+    _table(sheet, [label for _, label in columns], values, {1: 20, 2: 18, 3: 20, 4: 18, 8: 27, 9: 28, 17: 24, 18: 32, 19: 22, 20: 24, 21: 32, 22: 24, 23: 21, 24: 58, 25: 85})
     if shifts:
         sheet = book.create_sheet('Theo ca')
         _table(sheet, ['Ngày', 'Ca', 'Xí nghiệp', 'Tấn', 'TEU', 'Dòng tác nghiệp'], [

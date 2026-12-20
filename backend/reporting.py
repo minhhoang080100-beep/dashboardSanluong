@@ -17,7 +17,7 @@ if __package__:
     from .snapshot_store import SnapshotStore, SnapshotStorageError, SnapshotStorageCapacity
     from .database import DatabaseUnavailable, DatabaseQueryError
     from .report_comparison import COMPARISON_MODES
-    from .report_quality import receipt_issues
+    from .report_quality import receipt_issues, receipt_note
     from .repository import (TERMINALS, PRODUCTION_SCOPES, BERTH_RULE_VERSION, DashboardRepository, VoyageNotFound, _aggregate,
                              _decimal, _number, _panel_values, _timestamp, _voyage_daily_history,
                              dashboard_repo, date_range)
@@ -26,7 +26,7 @@ else:
     from snapshot_store import SnapshotStore, SnapshotStorageError, SnapshotStorageCapacity
     from database import DatabaseUnavailable, DatabaseQueryError
     from report_comparison import COMPARISON_MODES
-    from report_quality import receipt_issues
+    from report_quality import receipt_issues, receipt_note
     from repository import (TERMINALS, PRODUCTION_SCOPES, BERTH_RULE_VERSION, DashboardRepository, VoyageNotFound, _aggregate,
                             _decimal, _number, _panel_values, _timestamp, _voyage_daily_history,
                             dashboard_repo, date_range)
@@ -73,7 +73,7 @@ class _Flight:
 
 # Change independently of the berth rule when computed metrics or the data
 # retained for a live report change. Durable closed reports are not cache entries.
-REPORT_REVISION = "2026-12-20"
+REPORT_REVISION = "2026-12-20.2"
 _OPERATION_FILTERS = frozenset({"all", "with_values", "missing_weight"})
 _ISSUES = frozenset({"all", "missing_weight", "unknown_unit", "negative"})
 _METRIC_OPERATIONS = ("get_report", "get_report_snapshot", "drilldown", "get_voyage_from_report",
@@ -126,6 +126,7 @@ def _sort_row(row):
 
 def _operation(row):
     values = _panel_values(_aggregate([row]))
+    issues = receipt_issues(row)
     identifier = str(row["id"])
     return {
         "id": identifier, "source_id": identifier, "source_type": "tally_shift",
@@ -150,7 +151,7 @@ def _operation(row):
         "weight": _number(row["native_weight"]) if row.get("native_weight") is not None else None,
         "weight_unit": row["unit_code"], "weight_unit_name": row["unit_name"],
         "vessel_dwt": _number(row["vessel_dwt"]) if row.get("vessel_dwt") is not None else None,
-        "weight_unit_id": row.get("unit_id"), "review_issues": receipt_issues(row),
+        "weight_unit_id": row.get("unit_id"), "review_issues": issues, "review_note": receipt_note(row, issues),
         "tonnage": values["tonnage"], "teu": values["teu"],
         "tonnage_status": values["tonnage_status"], "teu_status": values["teu_status"],
     }

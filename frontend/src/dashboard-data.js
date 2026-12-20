@@ -172,6 +172,7 @@ function validateReview(review, filters, fail) {
       || ['terminal_name', 'cargo_name', 'unit_code'].some((key) => typeof row[key] !== 'string')
       || ['operation_code', 'unit_id', 'voyage_id'].some((key) => row[key] != null && !['string', 'number'].includes(typeof row[key]))
       || (row.quantity_unit != null && typeof row.quantity_unit !== 'string')
+      || (row.review_note != null && typeof row.review_note !== 'string')
       || ['native_weight', 'tonnage', 'vessel_dwt', 'quantity'].some((key) => row[key] !== null && !isNumber(row[key]))
       || !Array.isArray(row.issues) || !row.issues.length || new Set(row.issues).size !== row.issues.length) fail();
     for (const issue of row.issues) {
@@ -294,10 +295,10 @@ function reviewCsvRows(review) {
     ...(review.counts.over_dwt ? [['Tấn của các phiếu vượt DWT đã tính trong tổng', review.over_dwt_tonnage]] : []),
     ['Một phiếu có thể cần đối chiếu nhiều mục.'],
     ...Object.entries(review.counts).map(([issue, count]) => [REVIEW_ISSUES[issue], count]),
-    ['Ngày ca', 'Xí nghiệp', 'Mã phiếu', 'ID phiếu', 'ID chuyến', 'Mặt hàng', 'Số lượng', 'Đơn vị số lượng', 'Khối lượng nguồn', 'Đơn vị khối lượng', 'ID đơn vị', 'Tấn đã ghi nhận', 'DWT', 'Cần đối chiếu'],
+    ['Ngày ca', 'Xí nghiệp', 'Mã phiếu', 'ID phiếu', 'ID chuyến', 'Mặt hàng', 'Số lượng', 'Đơn vị số lượng', 'Khối lượng nguồn', 'Đơn vị khối lượng', 'ID đơn vị', 'Tấn đã ghi nhận', 'DWT', 'Cần đối chiếu', 'Hướng kiểm tra'],
     ...review.rows.map((row) => [row.operation_day, row.terminal_name, row.operation_code, row.id, row.voyage_id,
       row.cargo_name, row.quantity, row.quantity_unit, row.native_weight, row.unit_code, row.unit_id, row.tonnage, row.vessel_dwt,
-      row.issues.map((issue) => REVIEW_ISSUES[issue]).join(' · ')]),
+      row.issues.map((issue) => REVIEW_ISSUES[issue]).join(' · '), row.review_note ?? '']),
   ];
 }
 
@@ -327,6 +328,7 @@ export function dashboardCsv(data) {
     ['Container', overview.total_teu, 'TEU', status[overview.teu_status]],
     ['Chuyến tàu có phát sinh', overview.vessel_calls, 'Chuyến'],
     ...(meta.metric_coverage?.tonnage ? [['Chất lượng chỉ tiêu tấn', overview.tonnage_status], ['Bản ghi tấn có giá trị', meta.metric_coverage.tonnage.known_rows, 'Bản ghi đủ điều kiện đơn vị tấn', meta.metric_coverage.tonnage.eligible_rows], ['Bản ghi thiếu khối lượng', meta.metric_coverage.tonnage.missing_weight_rows, 'Bản ghi đơn vị khác', meta.metric_coverage.tonnage.excluded_native_rows]] : []),
+    ...(isNumber(meta.metric_coverage?.tonnage?.empty_container_rows) ? [['Ô container trống tách riêng', meta.metric_coverage.tonnage.empty_container_rows]] : []),
     ...(meta.metric_coverage?.teu ? [['Chất lượng TEU', overview.teu_status], ['Bản ghi tính được TEU', meta.metric_coverage.teu.known_rows, 'Bản ghi container', meta.metric_coverage.teu.container_rows], ['Chưa tính được TEU', meta.metric_coverage.teu.missing_quantity_rows]] : []),
     ['Phạm vi TEU', TEU_NOTE],
     ...((meta.incomplete_period ?? isCurrentDayPeriod(meta.filters)) ? [['Lưu ý', 'Kỳ chưa chốt tại thời điểm đọc nguồn. Sản lượng và tỷ lệ so sánh đang tạm tính.']] : []),

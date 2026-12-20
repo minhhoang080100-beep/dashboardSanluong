@@ -205,6 +205,14 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
         row["zero_weight_positive_count"] = int(row["tonnage"] == 0 and _decimal(quantity) > 0)
         unit = str(row.get("quantity_unit") or "").strip().upper()
         cargo = str(row.get("cargo_name") or "").strip().upper()
+        # Empty size slots are retained for audit, but do not represent
+        # missing tonnes. Match the per-receipt SQL predicate below.
+        row["empty_container_count"] = int(
+            valid_mass and code == "TAN" and native is None
+            and quantity is not None and _decimal(quantity) == 0
+            and ((cargo == "KHÁC" and unit == "CONT")
+                 or (cargo in DashboardRepository.container_cargo_codes and unit in {"CONT", "GIO", "CAI"}))
+        )
         # SmartTOS can emit one empty slot per size for work recorded in
         # hours or pieces. Missing quantities or nonzero weights still matter.
         activity = quantity is None or _decimal(quantity) != 0 or _decimal(native) != 0
@@ -221,6 +229,12 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
             row["teu"] = _decimal(quantity) * (1 if cargo.startswith("20") else 2)
         elif not row["container_row_count"]:
             row["teu"] = Decimal(0)
+    # A group can mix measured receipts and unused slots. Only the source
+    # counter can distinguish them, never the group's sum.
+    empty_slots = int(row.get("empty_container_count") or 0)
+    missing = row["eligible_tonne_count"] - row["known_tonne_count"]
+    row["empty_container_count"] = empty_slots if code == "TAN" and 0 < empty_slots <= missing else 0
+    row["eligible_tonne_count"] -= row["empty_container_count"]
     row["known_teu_count"] = (row["container_row_count"] - row["missing_quantity_count"]
                               - int(row.get("unresolved_teu_count") or 0))
     if row["container_row_count"] and not row["known_teu_count"]:
@@ -239,7 +253,7 @@ def _normalise_fact(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _aggregate(rows):
-    count = eligible = known = containers = known_teu = 0
+    count = eligible = known = empty_slots = containers = known_teu = 0
     suspect_tonnes = 0
     tonnage, teu = Decimal(0), Decimal(0)
     vessels = set()
@@ -247,6 +261,7 @@ def _aggregate(rows):
         count += int(row["record_count"])
         eligible += row["eligible_tonne_count"]
         known += row["known_tonne_count"]
+        empty_slots += int(row.get("empty_container_count") or 0)
         suspect_tonnes += int(row.get("over_dwt_count") or 0) + int(row.get("zero_weight_positive_count") or 0)
         containers += row["container_row_count"]
         known_teu += row["known_teu_count"]
@@ -256,7 +271,8 @@ def _aggregate(rows):
             teu += _decimal(row["teu"])
         if row["vessel_id"] is not None:
             vessels.add((row["terminal_id"], row["vessel_id"]))
-    tonnage_status = "empty" if not count else "unavailable" if not known else "partial" if known < count or suspect_tonnes else "ready"
+    expected = count - empty_slots
+    tonnage_status = "empty" if not count else "unavailable" if not known else "partial" if known < expected or suspect_tonnes else "ready"
     teu_status = "empty" if not count else "unavailable" if containers and not known_teu else "partial" if known_teu < containers else "ready"
     tonnage = None if count and not known else tonnage
     teu = None if containers and not known_teu else teu
@@ -265,7 +281,8 @@ def _aggregate(rows):
             "vessel_calls": len(vessels),
             "coverage": {
                 "tonnage": {"status": tonnage_status, "eligible_rows": eligible, "known_rows": known,
-                            "missing_weight_rows": eligible - known, "excluded_native_rows": count - eligible},
+                            "missing_weight_rows": eligible - known, "excluded_native_rows": expected - eligible,
+                            "empty_container_rows": empty_slots},
                 "teu": {"status": teu_status, "container_rows": containers, "known_rows": known_teu,
                         "missing_quantity_rows": containers - known_teu},
             }}
@@ -319,6 +336,11 @@ class DashboardRepository:
     # tests at receipt granularity in every query, including legacy panels.
     quality_columns = {
         "container_row_count": "checks.container_candidate",
+        "empty_container_count": f"""CASE WHEN u.baseUnitCode = N'TAN' AND u.TONE = 1
+            AND t.weightNetSum IS NULL AND t.quantityTotalSum = 0
+            AND ((c.cargoName = N'Khác' AND qu.baseUnitCode = N'CONT')
+                 OR (c.cargoName IN ({container_codes}) AND qu.baseUnitCode IN (N'CONT', N'GIO', N'CAI')))
+            THEN 1 ELSE 0 END""",
         "missing_quantity_count": "CASE WHEN checks.container_candidate = 1 AND t.quantityTotalSum IS NULL THEN 1 ELSE 0 END",
         "unresolved_teu_count": """CASE WHEN checks.container_candidate = 1 AND t.quantityTotalSum IS NOT NULL
             AND (checks.unknown_size = 1 OR ISNULL(qu.baseUnitCode, '') <> N'CONT') THEN 1 ELSE 0 END""",
@@ -877,11 +899,11 @@ class DashboardRepository:
         unresolved = sum(int(row.get("unresolved_teu_count") or 0) for row in current)
         if unresolved:
             warnings.append(f"Có {unresolved} dòng chưa đủ căn cứ tính TEU do kích cỡ hoặc đơn vị số lượng.")
-        missing_weight = sum(int(row.get("missing_weight_count") or 0) for row in current)
+        missing_weight = metric_coverage["tonnage"]["missing_weight_rows"]
         missing_quantity = sum(int(row.get("missing_quantity_count") or 0) for row in current)
         negative_values = sum(int(row.get("negative_value_count") or 0) for row in current)
         if missing_weight:
-            warnings.append(f"Có {missing_weight} dòng thiếu weightNetSum; tổng khối lượng ghi nhận chỉ cộng giá trị có sẵn.")
+            warnings.append(f"Có {missing_weight} dòng thiếu khối lượng trong nhóm tính tấn. Tổng chỉ cộng các giá trị đã ghi nhận.")
         if missing_quantity:
             warnings.append(f"Có {missing_quantity} dòng container thiếu quantityTotalSum; TEU có thể bị thiếu.")
         if negative_values:
@@ -928,7 +950,7 @@ class DashboardRepository:
                 },
                 "warnings": warnings, "unavailable": unavailable,
                 "data_quality": {
-                    "missing_weight_count": missing_weight,
+                    "missing_weight_count": sum(int(row.get("missing_weight_count") or 0) for row in current),
                     **{field: sum(row[field] for row in current) for field in (
                         "empty_unweighed_count", "unweighed_unknown_quantity_count",
                         "missing_weight_with_quantity_count",

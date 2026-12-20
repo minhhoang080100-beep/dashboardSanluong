@@ -111,8 +111,9 @@ def check(browser, name, width, height):
     expect(details.locator("select")).to_have_value("zero_weight")
     expect(details.locator("tbody tr")).to_have_count(1)
     expect(details).to_contain_text("TEST-ZERO")
+    expect(details).to_contain_text("Đối chiếu khối lượng với chứng từ gốc.")
     expect(details).not_to_contain_text("TEST-DWT")
-    details.evaluate("e => e.scrollIntoView({block:'center'})")
+    details.locator("tbody tr").evaluate("e => e.scrollIntoView({block:'center'})")
     capture(page, name + "-receipt")
 
     page.go_back()

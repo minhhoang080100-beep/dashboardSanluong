@@ -92,6 +92,8 @@ Deploy Logs chỉ ghi loại lỗi và SQLSTATE đã được lọc: `missing_co
 
 - Các nút chọn nhanh hôm nay, tuần này, tháng này và năm nay theo giờ Việt Nam. Khoảng ngày nhập tay và các kỳ lịch sử giữ nguyên. Khi chuyển ngày, dashboard chờ người dùng đóng chi tiết hoặc xử lý xong bộ lọc đang sửa.
 - Trong **Tổng quan**, chọn lý do dưới SmartTOS để xem các phiếu liên quan. Mỗi phiếu được đếm một lần theo xí nghiệp và ID, có thể mang nhiều cảnh báo. Danh sách hiển thị tối đa 500 phiếu ưu tiên. Thu hẹp kỳ hoặc xí nghiệp nếu cần xem thêm.
+- Mục **Độ đầy đủ số liệu** tách riêng ô container có số lượng đúng bằng 0 và khối lượng trống. Các ô này vẫn có trong số bản ghi và chi tiết gốc. Khi tính độ đầy đủ của tấn, chỉ tách ô có đơn vị khối lượng TAN hợp lệ và mã cỡ container đi với CONT, GIO, CAI hoặc hàng Khác đi với CONT. Nếu toàn bộ đều trống, báo cáo không xác nhận đủ tấn. Dòng còn số lượng hoặc chưa nhập số lượng vẫn cần kiểm tra.
+- Cột **Hướng kiểm tra** trong Excel và CSV giúp tìm chứng từ cần xem. Với khách hàng, kiểm tra phiếu nếu thiếu mã hoặc tra danh mục tại đúng xí nghiệp khi có mã mà thiếu tên.
 - DWT là trọng tải khai báo của tàu. Khi một phiếu vượt DWT, kiểm tra cả thông tin tàu và chứng từ cân. Tấn trên phiếu vẫn nằm trong tổng tạm tính. Khi đơn vị, khối lượng hoặc cỡ container chưa đủ căn cứ, hệ thống không tự quy đổi. Chỉ tiêu tạm tính chưa đủ căn cứ xác nhận hoàn thành kế hoạch.
 - Cảnh báo Bravo chỉ hiện với quyền xem doanh thu toàn công ty. Xem [hướng dẫn Kinh doanh](scripts/bravo_revenue/README.md) để tra cứu quy cách, năm lưu và phạm vi số liệu xuất Excel.
 

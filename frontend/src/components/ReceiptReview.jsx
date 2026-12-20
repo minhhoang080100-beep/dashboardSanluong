@@ -24,7 +24,9 @@ function ReceiptTable({ rows }) {
         <td role="cell" data-label="Tấn đã tính">{formatNumber(row.tonnage)}</td>
         <td role="cell" data-label="DWT">{formatNumber(row.vessel_dwt)}</td>
         <td role="cell" data-label="Cần đối chiếu"><span>{row.issues.map((issue) =>
-          <span key={issue} className={issue === 'over_dwt' ? 'receipt-over-dwt' : undefined}>{REVIEW_ISSUES[issue]}</span>)}</span></td>
+          <span key={issue} className={issue === 'over_dwt' ? 'receipt-over-dwt' : undefined}>{REVIEW_ISSUES[issue]}</span>)}
+          {row.review_note && <small>{row.review_note}</small>}
+        </span></td>
       </tr>)}</tbody>
     </table>
   </div>;
