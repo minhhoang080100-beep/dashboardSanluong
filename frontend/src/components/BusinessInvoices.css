@@ -1,6 +1,6 @@
 .biz-invoices .inv-search { justify-content: flex-start; align-items: end; gap: 12px; margin: 15px 0 8px; }
 .biz-invoices .inv-search label { display: grid; gap: 6px; min-width: 0; }
-.biz-root .inv-search input, .biz-root .inv-search select {
+.biz-root .inv-search input, .biz-root .inv-search select, .biz-root .inv-review select {
   min-width: 0; width: 100%; margin: 0; min-height: 44px; padding: 9px 12px;
   color: var(--text-main); background: var(--surface-muted); font: inherit;
   border-radius: 11px; border: 1px solid var(--border-color);
@@ -11,10 +11,14 @@
 .biz-invoices .inv-help, .biz-invoices small { color: var(--text-muted); }
 .biz-invoices small { display: block; margin-top: 3px; line-height: 1.45; font-size: 12px; font-weight: 450; }
 .biz-invoices .inv-flag { color: #80500d; }
+.inv-review { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 22px; margin-top: 14px; }
+.inv-review label { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; }
+.inv-review > div { display: flex; gap: 5px 16px; flex-wrap: wrap; font-size: 14px; font-variant-numeric: tabular-nums; }
+.inv-review strong { width: 100%; }
 .biz-invoices .inv-pagination span { margin-right: auto; }
 .biz-invoices th[scope="row"] { overflow-wrap: anywhere; }
 @media (max-width: 690px) {
-  .biz-invoices .inv-search > * { width: 100%; }
+  .biz-invoices .inv-search > *, .inv-review label { width: 100%; }
   .biz-invoices .biz-scroll .biz-text small { flex-basis: 100%; text-align: right; }
 }
 @media print {

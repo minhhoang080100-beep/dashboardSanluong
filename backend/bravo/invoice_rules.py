@@ -27,6 +27,8 @@ _SERVICES = {
     935: ("phí thuê đất làm bãi tập kết đá", "003", "m2"),
     1018: ("cước thuê kho cfs", "003", "m2"),
     1248: ("dịch vụ giao nhận ủy thác", "004", "tấn"),
+    1284: ('rút cont 20" - bãi', "001", 'cont 20"'),
+    3481: ("nâng hạ bãi - ô tô", "001", "cont"),
     1912: ("dịch vụ bốc xếp cont 20''-kho", "002", "cont"),
     1838: ("nâng hạ phục vụ đóng rút cont", "001", "cont"),
     4637: ("dịch vụ kiểm đếm hàng tại cảng", "004", "tấn"),
@@ -61,6 +63,25 @@ def _direct(r, target):
 
 def _consistent(group, target):
     return all((r.group_id is None and r.commodity is None) or _direct(r, target) for r in group)
+
+
+def _yard_pair(group, header, details, cont):
+    # Both forms describe two legs of a lift. Neither the service name nor
+    # the unit alone establishes what is billed on a mixed freight invoice.
+    if len(group) != 2 or group[0].line == group[1].line or not _consistent(group, cont):
+        return None
+    if any(r.line is None or r.qty != group[0].qty or r.qty % 1 or clean(r.header_description) != header
+           or (r.group_id is None and (r.group_code or r.cargo_name)) for r in group):
+        return None
+    if group[0].service == 3481:
+        if header == "cước nâng/hạ cont" and not any(details):
+            return "cont"
+    elif group[0].service == 1284 and header == "cước nâng hạ cont":
+        lift = "nâng bãi cảng - ô tô ( cont rỗng )"
+        lower = "hạ ô tô - bãi cảng ( cont hàng )"
+        if set(details) == {lift, lower} and _direct(group[details.index(lift)], cont):
+            return "cont"
+    return None
 
 
 def _rental_period(header, booked):
@@ -165,6 +186,8 @@ def invoice_label(group, header, details):
         if _rental_period(header, group[0].booked) and _consistent(group, (2130, "DR", "đá rời")):
             return "đá rời"
     cont = (2117, "CO", "cont")
+    if services in ({1284}, {3481}):
+        return _yard_pair(group, header, details, cont)
     if services == {1248, 1912} and len(group) == 2 and _consistent(group, cont):
         if header == "cước bốc xếp cont - kho" and not any(details):
             return "cont"

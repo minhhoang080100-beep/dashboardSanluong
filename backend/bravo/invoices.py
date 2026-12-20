@@ -32,6 +32,18 @@ def _detail(line, unit, number, classification, mismatch):
     )
 
 
+def review_group(line):
+    """Give each unresolved line one work queue. A missing quantity isn't zero."""
+    if line["quantity"] == 0 and line["net"] == 0:
+        return "vat_only" if line["vat"] else "zero"
+    reason = line["reason"]
+    if reason in {"adjustment", "values", "ambiguous"}:
+        return reason
+    if reason in {"unmatched", "no_description"}:
+        return "unmatched"
+    return "other"
+
+
 def matching_lines(rows, *, mode, classification, number):
     """Use the same revenue scope as the aggregate, after full-document VAT checks."""
     wanted = _number(number)

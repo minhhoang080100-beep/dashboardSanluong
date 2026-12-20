@@ -14,7 +14,7 @@ if __package__:
     from .business_data import load_report, report_digest
     from .business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
                                    read_invoice_period, historical_report, history_options, partial_archive)
-    from .bravo.invoices import matching_lines
+    from .bravo.invoices import matching_lines, review_group
     from .bravo.source import document_key
     from .business_export import export_report, quarter_available
     from .business_goods import goods_catalog
@@ -26,7 +26,7 @@ else:
     from business_data import load_report, report_digest
     from business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
                                   read_invoice_period, historical_report, history_options, partial_archive)
-    from bravo.invoices import matching_lines
+    from bravo.invoices import matching_lines, review_group
     from bravo.source import document_key
     from business_export import export_report, quarter_available
     from business_goods import goods_catalog
@@ -49,11 +49,14 @@ class InvoiceSearch(ReportInput):
     document_number: str = Field(default="", strict=True, max_length=20, pattern=r"^[0-9]*$", repr=False)
     document_serial: str = Field(default="", strict=True, max_length=20, pattern=r"^[A-Za-z0-9._/-]*$", repr=False)
     classification: Literal["all", "unknown", "direct", "inferred", "alias", "service"] = "all"
+    review_group: Literal["all", "unmatched", "ambiguous", "adjustment", "values", "vat_only", "zero", "other"] = "all"
     page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
     revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def validate_document(self):
+        if self.review_group != "all" and self.classification != "unknown":
+            raise ControlError(422, "INVALID_REVIEW_GROUP", "Chỉ lọc lý do cho các dòng chưa xác định mặt hàng.")
         # An explicitly empty document search must never fall back to listing the whole period.
         if not self.model_fields_set.intersection({"document_number", "document_serial"}):
             return self
@@ -203,6 +206,8 @@ def _invoice_page(body, rows):
     # A changed invoice number need not change the monthly aggregate. Each
     # digest has a fixed length and only one page of details is retained.
     filters = body.model_dump(exclude={"revision", "page"})
+    if body.review_group == "all":
+        filters.pop("review_group")
     if not body.document_number:
         filters.pop("document_number")  # Keep revisions for existing invoice-only searches.
         filters.pop("document_serial")
@@ -210,16 +215,33 @@ def _invoice_page(body, rows):
     start = (body.page - 1) * _PAGE_SIZE
     page = []
     total = 0
+    review = {}
     for line in matching_lines(rows, mode=body.mode, number=body.number, classification=body.classification):
+        # The summary covers all matching pages and groups. Any change to a
+        # different group must also invalidate this page and its summary.
         digest.update(report_digest(line).encode("ascii"))
+        if line["classification"] == "unknown":
+            line["review_group"] = review_group(line)
+        if body.classification == "unknown":
+            group = line["review_group"]
+            for key in ("all", group):
+                bucket = review.setdefault(key, dict(lines=0, net=0, vat=0))
+                bucket["lines"] += 1
+                bucket["net"] += line["net"]
+                bucket["vat"] += line["vat"]
+            if body.review_group not in ("all", group):
+                continue
         if start <= total < start + _PAGE_SIZE:
             page.append(line)
         total += 1
     revision = digest.hexdigest()
     if body.revision and revision != body.revision:
         raise ControlError(409, "INVOICE_DETAILS_CHANGED", "Chi tiết đã thay đổi. Vui lòng tra cứu lại.")
-    return dict(report_id=body.report_id, revision=revision, page=body.page,
-                pages=(total + _PAGE_SIZE - 1) // _PAGE_SIZE, total=total, lines=page)
+    result = dict(report_id=body.report_id, revision=revision, page=body.page,
+                  pages=(total + _PAGE_SIZE - 1) // _PAGE_SIZE, total=total, lines=page)
+    if body.classification == "unknown":
+        result.update(review_group=body.review_group, review_summary=review)
+    return result
 
 
 def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manager)):

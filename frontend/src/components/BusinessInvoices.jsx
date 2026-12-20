@@ -23,6 +23,36 @@ const issues = {
   unmatched: 'Dịch vụ và diễn giải chưa đủ để xác định mặt hàng',
 };
 
+const reviewGroups = {
+  all: 'Tất cả lý do',
+  unmatched: 'Thiếu căn cứ xác định hàng',
+  ambiguous: 'Có nhiều khả năng hoặc ngoại lệ',
+  adjustment: 'Hóa đơn điều chỉnh',
+  values: 'Kiểm tra số lượng hoặc tiền',
+  vat_only: 'Chỉ phát sinh VAT',
+  zero: 'Số lượng, tiền và VAT đều bằng 0',
+  other: 'Kiểm tra mã hoặc trạng thái',
+};
+
+function InvoiceReview({ result, busy, change }) {
+  const summary = result.review_summary;
+  if (!summary?.all) return null;
+  const current = summary[result.review_group];
+  return <div className="inv-review">
+    <label>Lý do cần kiểm tra
+      <select value={result.review_group} disabled={busy} onChange={event => change(event.target.value)}>
+        {Object.entries(reviewGroups).map(([id, label]) => summary[id] &&
+          <option key={id} value={id}>{label} ({fmt(summary[id].lines)})</option>)}
+      </select>
+    </label>
+    {current && <div aria-live="polite">
+      <strong>{fmt(current.lines)} dòng trên tất cả các trang</strong>
+      <span>Trước VAT {fmt(current.net)} đ</span>
+      <span>VAT {fmt(current.vat)} đ</span>
+    </div>}
+  </div>;
+}
+
 function Line({ line }) {
   const status = invoiceLabels[line.status] ?? 'Chưa rõ trạng thái';
   return <tr>
@@ -39,7 +69,8 @@ function Line({ line }) {
     <td data-label="Mặt hàng" className="biz-text">
       {line.cargo || reasons[line.classification]}
       {line.classification === 'unknown'
-        ? <small className="inv-flag">{issues[line.reason] ?? 'Chưa đủ căn cứ để gắn mặt hàng'}</small>
+        ? <small className="inv-flag">{['vat_only', 'zero'].includes(line.review_group)
+          ? reviewGroups[line.review_group] : issues[line.reason] ?? 'Chưa đủ căn cứ để gắn mặt hàng'}</small>
         : line.cargo && <small>{reasons[line.classification]}</small>}
     </td>
     <td data-label="Số lượng">{fmt(line.quantity)} {line.uom}</td>
@@ -65,7 +96,7 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
     setError('');
   }
 
-  async function search(page, revision = result?.revision) {
+  async function search(page, revision = result?.revision, reviewGroup = result?.review_group) {
     if (active.current) return;
     const value = number.trim();
     const series = serial.trim();
@@ -82,11 +113,13 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
         report_id: ctx.report.report_id, mode: ctx.mode, month: Number(ctx.period || 0), page,
         ...(byDocument ? { document_number: value, document_serial: series.toUpperCase() } : { number: value }),
         classification, revision,
+        ...(reviewGroup && reviewGroup !== 'all' ? { review_group: reviewGroup } : {}),
       };
       const data = await apiRequest('/business/invoices/search', {
         method: 'POST', signal: controller.signal, body,
       });
       if (data?.report_id !== body.report_id || data.page !== page || !Array.isArray(data.lines)
+          || (body.review_group && body.review_group !== data.review_group)
           || !data.revision || (body.revision && body.revision !== data.revision)) {
         throw new Error('Dữ liệu tra cứu đã thay đổi. Vui lòng tải lại báo cáo.');
       }
@@ -154,6 +187,7 @@ function SearchPanel({ ctx, missingOnly, onForbidden }) {
       : 'Để trống số để xem cả các dòng thiếu số hóa đơn điện tử. Nếu biết số chứng từ, chọn “Chứng từ Bravo”.'}</p>
     {error && <p role="alert" className="biz-error">{error}</p>}
     {result && <div aria-busy={busy}>
+      <InvoiceReview result={result} busy={busy} change={group => search(1, null, group)} />
       <div className="biz-page inv-pagination">
         <span role="status">{result.total
           ? fmt(result.total) + ' dòng · Trang ' + result.page + '/' + result.pages

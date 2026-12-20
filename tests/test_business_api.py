@@ -303,6 +303,7 @@ def test_invoice_pages_are_only_for_full_admin_and_verify_month(api, invoices, m
     a, b = res.json()["lines"]
     assert a["number"] is None and a["quantity"] is None and b["vat_mismatch"]
     assert (a["reason"], b["reason"]) == ("values", "unmatched")
+    assert res.json()["review_summary"]["all"] == {"lines": 2, "net": 200, "vat": 16}
     assert not ({"doc", "line", "gross", "account", "matching_reference"} & set(a))
     assert "private" not in res.text
 
@@ -461,6 +462,54 @@ def test_invoice_search_intersection(api, invoices, query, count):
             assert line["classification"] == query["classification"]
         if query.get("mode") == "issued":
             assert line["status"] in (1, 3)
+
+
+def test_invoice_review_groups_preserve_adjustments_and_vat_and_pin_other_pages(invoices, monkeypatch):
+    from decimal import Decimal
+
+    monkeypatch.setattr(business_api, "_PAGE_SIZE", 1)
+    rows = [invoices.rows[0]._replace(doc=i, line=i, amount=net, tax=tax, qty=qty, cargo_issue=reason)
+            for i, (net, tax, qty, reason) in enumerate([
+                (0, 9, 0, "adjustment"), (0, -4, 0, "values"), (0, 0, 0, "values"),
+                (0, 0, None, "values"), (-30, -3, 1, "adjustment"), (100, 8, Decimal("1.2"), "unmatched"),
+                (20, 1, 1, "ambiguous"), (15, 0, 1, "status"),
+            ], start=1)]
+
+    def page(**query):
+        body = business_api.InvoiceSearch(**invoices.body, classification="unknown", **query)
+        return business_api._invoice_page(body, rows)
+
+    first = page(review_group="vat_only")
+    assert first["pages"] == first["total"] == 2
+    assert first["lines"][0]["reason"] == "adjustment"
+    assert first["lines"][0]["review_group"] == "vat_only"
+    summary = first["review_summary"]
+    assert summary["all"] == {"lines": 8, "net": 105, "vat": 11}
+    assert summary["vat_only"] == {"lines": 2, "net": 0, "vat": 5}
+    assert summary["zero"]["lines"] == summary["values"]["lines"] == 1
+    assert summary["adjustment"]["net"] == -30
+    for key, value in summary["all"].items():
+        assert sum(bucket[key] for group, bucket in summary.items() if group != "all") == value
+    next_page = dict(page=2, revision=first["revision"], review_group="vat_only")
+    assert page(**next_page)["lines"][0]["vat"] == -4
+    with pytest.raises(business_api.ControlError):
+        page(page=2, revision=first["revision"], review_group="zero")
+    rows[-1] = rows[-1]._replace(tax=15)
+    with pytest.raises(business_api.ControlError):
+        page(**next_page)
+
+
+def test_invoice_review_group_is_limited_to_unknown_and_current_filters(api, invoices):
+    def search(**query):
+        return api.client.post(INVOICES, json={**invoices.body, **query}, headers=api.headers["admin"])
+
+    assert search(review_group="zero").status_code == 422
+    assert search(classification="unknown", review_group="invalid").status_code == 422
+    assert not invoices.calls
+    result = search(classification="unknown", review_group="unmatched", number="000001").json()
+    assert result["total"] == result["review_summary"]["all"]["lines"] == 1
+    assert "values" not in result["review_summary"]
+    assert "review_summary" not in search().json()
 
 
 def test_invoice_page_revision_and_source_drift(api, invoices):

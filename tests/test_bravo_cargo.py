@@ -277,6 +277,55 @@ def paired(header, *lines, catalogue=PAIR_CATALOGUE):
                      for i, part in enumerate(lines, 1)], catalogue)
 
 
+LIFT20 = dict(service=1284, service_name='Rút cont 20" - bãi', category="001",
+              uom='Cont 20"', qty=Decimal("17"))
+EMPTY20 = LIFT20 | CO | dict(detail_description="Nâng bãi cảng - ô tô ( Cont rỗng )")
+FULL20 = LIFT20 | dict(detail_description="Hạ ô tô - bãi cảng ( Cont hàng )")
+YARD = dict(service=3481, service_name="Nâng hạ Bãi - Ô tô", category="001", uom="Cont", qty=1)
+
+
+@pytest.mark.parametrize("title,first,second", [
+    ("Cước nâng hạ cont", EMPTY20, FULL20),
+    ("Cước nâng/hạ cont", YARD, YARD),
+])
+def test_yard_pair_needs_two_matching_positive_issued_legs(title, first, second):
+    expected = [(2117, None if first == EMPTY20 else "inferred"), (2117, "inferred")]
+    a, b = paired(title, first, second)
+    assert [(r.commodity, r.cargo_source) for r in (a, b)] == expected
+    assert [r.qty for r in (a, b)] == [first["qty"], second["qty"]]
+    assert paired(title, second, first)[0].cargo_source == "inferred"
+    assert paired(title, second)[0].commodity is None
+    assert paired(title, first, second, second)[1].commodity is None
+    assert paired(title + " khác", first, second)[1].commodity is None
+    assert paired(title, first, second, catalogue=PAIR_CATALOGUE + [(999, "X", "Cont")])[1].commodity is None
+    for invalid in (dict(service=0), dict(service_name="Khác"), dict(uom="Tấn"), dict(account="51132"),
+                    dict(category="002"), dict(invoice_status=3), dict(invoice_status=True), dict(copies=2),
+                    dict(detail_description="Dịch vụ khác"), dict(amount=0), dict(qty=0), dict(qty=2),
+                    dict(group_id=999), dict(group_code="OLD"), GAS):
+        assert paired(title, first | invalid, second)[1].commodity is None
+    for invalid in (dict(invoice_status=0), dict(invoice_status=6), dict(qty=Decimal("1.5"))):
+        assert paired(title, first | invalid, second | invalid)[1].commodity is None
+    raw = [row(header_description=title, **part) for part in (first, second)]
+    assert classify(raw, PAIR_CATALOGUE)[1].commodity is None  # same source line twice
+    raw[1].line = 2
+    raw[1].header_description = "Khác"
+    assert classify(raw, PAIR_CATALOGUE)[1].commodity is None
+
+
+def test_container_lift_excludes_mixed_services_and_requires_anchor_on_the_empty_move():
+    header = "Cước nâng hạ cont"
+    unmarked = LIFT20 | dict(detail_description=EMPTY20["detail_description"])
+    assert paired(header, unmarked, FULL20)[1].commodity is None
+    assert paired(header, unmarked, FULL20 | CO)[0].commodity is None
+    assert paired(header, EMPTY20, unmarked)[1].commodity is None
+    customs = dict(service=229041, category="009", service_name="Phí dịch vụ hải quan cont",
+                   account="51181", uom="Cont", qty=1)
+    assert all(r.commodity is None for r in paired("Cước nâng/hạ cont", YARD, YARD, customs))
+    typo = dict(service=1325, category="001", uom="Cont 40", service_name="Bốc xếp Con't - con't",
+                detail_description="Hạ ô tô - bãi ( Cont rỗng ))", qty=7)
+    assert paired(header, typo, dict(typo, detail_description="Nâng bãi - ôtô ( Cont hàng )"))[0].commodity is None
+
+
 def test_stone_yard_requires_full_three_line_template_and_preserves_booking_date():
     rental = "Cước thuê bãi tháng 02/2026"
     result = paired(rental, *RENTAL)

@@ -118,10 +118,26 @@ def check_invoices(page, lookups, snapshot):
     assert len(lookups) == 1 and "number" not in lookups[0]
     assert lookups[0]["classification"] == "unknown"
     assert lookups[0]["document_number"] == "00076543" and lookups[0]["document_serial"] == "QA/26"
+    review = panel.get_by_label("Lý do cần kiểm tra")
+    expect(review).to_have_value("all")
+    expect(panel.locator(".inv-review")).to_contain_text("Trước VAT 100 đ")
+    review.select_option("unmatched")
+    expect(review).to_have_value("unmatched")
+    assert lookups[-1]["review_group"] == "unmatched" and not lookups[-1]["revision"]
+    submit.click()
+    expect(review).to_have_value("unmatched")
+    assert lookups[-1]["review_group"] == "unmatched"
+    for width in (1440, 390, 320):
+        page.set_viewport_size({"width": width, "height": 900})
+        panel.locator(".inv-review").evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
+        assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth")
+        snapshot(page, f"ly-do-{width}")
     kind.select_option("all")
     expect(lines).to_have_count(0)
+    expect(review).to_have_count(0)
     submit.click()
     expect(panel.get_by_role("status")).to_contain_text("2 dòng")
+    assert "review_group" not in lookups[-1]
     panel.get_by_role("button", name="Trang hóa đơn sau").click()
     expect(lines).to_contain_text("Dịch vụ thử 2")
     assert lookups[-1]["page"] == 2 and lookups[-1]["revision"]
