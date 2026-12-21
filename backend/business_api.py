@@ -100,10 +100,24 @@ class SpecPeriod(ReportInput):
 
 
 class SpecFilters(InputModel):
+    queue: Literal["spec", "missing"] = "spec"
+    review_group: Literal["all", "unmatched", "ambiguous", "adjustment", "values",
+                          "vat_only", "zero", "other", "suggested"] = "all"
+    service_ids: list[Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]] = Field(
+        default_factory=list, max_length=20)
+    line_ref: str = Field(default="", pattern=r"^(?:[a-fA-F0-9]{12})?$", repr=False)
     source: str = Field(default="", max_length=256)
     state: Literal["pending", "noted", "done", "all"] = "pending"
     number: str = Field(default="", max_length=50, pattern=r"^[A-Za-z0-9._/-]*$")
     page: int = Field(default=1, strict=True, ge=1, le=1_000_000)
+
+
+    @model_validator(mode="after")
+    def validate_queue(self):
+        if ((self.queue == "missing" and self.source)
+                or (self.queue == "spec" and (self.line_ref or self.service_ids or self.review_group != "all"))):
+            raise ControlError(422, "INVALID_SPEC_FILTER", "Bộ lọc không phù hợp danh sách đã chọn.")
+        return self
 
 
 class SpecSearch(SpecPeriod, SpecFilters):
@@ -113,6 +127,7 @@ class SpecSearch(SpecPeriod, SpecFilters):
 class SpecLine(InputModel):
     key: str = Field(pattern=r"^[a-f0-9]{64}$")
     version: int = Field(ge=0, strict=True)
+    fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
 
 
 class SpecUpdate(SpecPeriod):
@@ -203,6 +218,7 @@ def business_report(year: int | None = Query(default=None, ge=1900, le=9999), us
     return {"report": public, "can_manage": manage, "adjustments": changes,
             "can_edit_specs": not historical and specs.editor(user), "spec_revision": revision,
             "spec_ready": not historical and "spec_index" in report and can_lookup_invoices(report),
+            "confirmation_ready": not historical and specs.confirmation_ready(report) and can_lookup_invoices(report),
             "goods_catalog": goods_catalog(report),
             "can_lookup_invoices": manage and can_lookup_invoices(report),
             "refresh_status": refresh_status, "historical": historical,
@@ -299,7 +315,9 @@ def _spec_request(body, response, user, store):
         report = _current(body.report_id)
         try:
             rows = read_invoice_period(report, body.month, spec_details=True)
-            verified = specs.verified_rows(report, rows, body.month, body.mode)
+            filters = body if isinstance(body, SpecSearch) else body.view
+            verified = specs.verified_rows(report, rows, body.month, body.mode,
+                                           queue=filters.queue if filters else "spec")
         except ControlError:
             raise
         except Exception:

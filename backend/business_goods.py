@@ -97,6 +97,25 @@ def classify_goods(source: str) -> tuple[str, str]:
     return _index.get(key, (PENDING, " ".join(source.split())))
 
 
+# Stable keys are stored in the local revision ledger. A generic material
+# is never promoted to a specific grade or package without an explicit choice.
+_CONFIRM_TYPES = {
+    "white": "Đá trắng", "feed": "Thức ăn gia súc", "iron": "Quặng sắt",
+    "pellets": "Gỗ viên nén", "coal": "Than", "sand": "Cát", "bulk": "Phân bón rời",
+    "container": "Container", **{size: size for size in ("20E", "20F", "40E", "40F", "45E", "45F")},
+    "coil": "Tôn cuộn", "steel_coil": "Thép cuộn", "steel_box": "Thép hộp",
+    "steel_build": "Thép xây dựng", "pipe": "Thép ống", "sheet": "Tôn", "steel": "Sắt thép",
+    "liquid": "Hàng lỏng", "log": "Gỗ tròn", "bundle": "Gỗ kiện", "tuna": "Cá ngừ",
+    "pile": "Cọc bê tông", "rice": "Gạo", "salt": "Muối", "paddy": "Lúa",
+    "pallet": "Balet", "bag_shell": "Vỏ bao siling", "other": "Mặt hàng khác",
+    "service": "Dịch vụ không gắn mặt hàng", "common": "Dịch vụ chung",
+    "power": "Điện", "water": "Nước", "rent": "Thuê nhà",
+    "anchor": "Phí neo đậu", "asset": "Tài sản thanh lý",
+}
+CONFIRM_CHOICES = {code: (name, *classify_goods(name)) for code, name in _CONFIRM_TYPES.items()}
+CONFIRM_CHOICES["bag"] = ("Phân bón đóng bao", BAG, "Phân bón")
+
+
 def row_sort_key(group: str, kind: str) -> tuple:
     types = _types[group]
     return (_ORDER.index(group), types.index(kind) if kind in types else len(types), _key(kind))

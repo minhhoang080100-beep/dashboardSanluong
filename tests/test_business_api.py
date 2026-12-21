@@ -870,3 +870,258 @@ def test_special_goods_require_explicit_choices_without_automatic_fertilizer_ass
         spec_data.query["spec_revision"] = saved["spec_revision"]
         split, = saved["report"]["months"][0]["issued"]["goods_splits"][name]
         assert split["type"] == ("Phân bón" if name == "SULFATE" else "Mặt hàng khác")
+
+
+def _blank_query(data, **filters):
+    return {**data.query, "queue": "missing", "source": "", **filters}
+
+
+def _blank_page(api, data, **filters):
+    response = api.client.post(SPEC_SEARCH, headers=data.admin, json=_blank_query(data, **filters))
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert "private-out-of-scope" not in response.text
+    return response.json()
+
+
+def _confirmation(data, row, **changes):
+    selection = [{k: row[k] for k in ("key", "version", "fingerprint")}]
+    return dict(report_id=data.query["report_id"], month=1, view={"queue": "missing"}, selection=selection,
+                option="coal", note="private-confirmation") | changes
+
+
+def test_confirmation_access_and_private_fields(api, spec_data, invoices, monkeypatch, caplog):
+    client, headers = api.client, api.headers
+    monkeypatch.setenv("DASHBOARD_BUSINESS_READER_IDS", str(api.ids["viewer"]))
+    query = _blank_query(spec_data)
+    update = _confirmation(spec_data, dict(key=KEY, version=0, fingerprint=KEY))
+    for route, body in ((SPEC_SEARCH, query), (SPECS, update)):
+        assert client.post(route, json=body).status_code == 401
+        for user in ("scoped", "local", "viewer", "manager"):
+            assert client.post(route, headers=headers[user], json=body).status_code == 403
+    assert not invoices.calls
+    store = client.app.state.control_store
+    with store._db(write=True) as db:
+        staff = store._insert_user(db, "clerk", "Kinh doanh", "viewer", ["cua_lo", "ben_thuy"],
+                                   "synthetic-account", business_spec_editor=True)
+        db.execute("UPDATE users SET must_change_password=0 WHERE id=?", (staff["id"],))
+        user = db.execute("SELECT * FROM users WHERE id=?", (staff["id"],)).fetchone()
+        editor = {"Authorization": "Bearer " + store._session(db, user)["token"]}
+    invoices.rows[0] = invoices.rows[0]._replace(spec_document=("123654", "TEST/PRV"))
+    report = client.get(REPORT, headers=editor).json()
+    assert report["can_edit_specs"] and report["confirmation_ready"] and not report["can_lookup_invoices"]
+    target, = client.post(SPEC_SEARCH, headers=editor, json=dict(query, number="1")).json()["lines"]
+    assert target["document_serial"] == "TEST/PRV"
+    assert not set(target).intersection({"doc", "line", "customer", "account", "header_description", "review_evidence",
+                                         "detail_description", "attachment_no", "matching_reference"})
+    saved = client.post(SPECS, headers=editor, json=_confirmation(spec_data, target))
+    assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
+    assert client.post(INVOICES, headers=editor, json=invoices.body).status_code == 403
+    public = client.get(REPORT, headers=headers["viewer"])
+    assert public.json()["report"] == saved.json()["report"]
+    for field in ("private-confirmation", "spec_index", "fingerprint", target["key"],
+                  target["fingerprint"], "123654", "TEST/PRV", "private-out-of-scope"):
+        assert field not in public.text and field not in caplog.text
+
+
+def test_confirmation_queue_totals_and_intersecting_filters(api, spec_data, monkeypatch):
+    monkeypatch.setattr(business_api, "_PAGE_SIZE", 1)
+    page = _blank_page(api, spec_data)
+    assert (page["total"], page["pages"], page["net"], page["vat"]) == (2, 2, 200, 16)
+    assert {"coal", "sand"} <= {v["code"] for v in page["options"][""]}
+    unissued, = page["lines"]
+    issued, = _blank_page(api, spec_data, page=2)["lines"]
+    assert (unissued["review_group"], unissued["quantity"]) == ("values", None)
+    assert issued["review_group"] == "unmatched" and issued["service_id"] == 900 and issued["vat"] == 8
+    assert "suggestion" in issued and len(issued["fingerprint"]) == 64 and issued["source"] == ""
+    assert _blank_page(api, spec_data, mode="issued")["lines"] == [issued]
+    assert _blank_page(api, spec_data, review_group="values")["lines"] == [unissued]
+    assert _blank_page(api, spec_data, service_ids=[900, 901], review_group="unmatched")["lines"] == [issued]
+    assert _blank_page(api, spec_data, line_ref=issued["key"][:12].upper())["lines"] == [issued]
+    for filters in (dict(month=2), dict(service_ids=[901]), dict(review_group="ambiguous"),
+                    dict(mode="issued", review_group="values"), dict(line_ref=issued["key"][:12], number="99")):
+        result = _blank_page(api, spec_data, **filters)
+        assert result["total"] == result["net"] == result["vat"] == 0 and not result["lines"]
+    for fields in (dict(line_ref="not-a-ref"), dict(line_ref="a"*13), dict(service_ids=[0]),
+                   dict(service_ids=[True]), dict(service_ids=["900"]), dict(review_group="unknown")):
+        invalid = api.client.post(SPEC_SEARCH, headers=spec_data.admin, json=_blank_query(spec_data, **fields))
+        assert invalid.status_code == 422
+    assert not any(line["source"] == "" for line in _spec_lines(api, spec_data, source=""))
+
+
+def test_confirmation_partition_and_revision_include_only_the_selected_line(api, spec_data):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    admin, client = spec_data.admin, api.client
+    pending, issued = _blank_page(api, spec_data)["lines"]
+    old = spec_data.report
+    change = _confirmation(spec_data, issued)
+    saved = client.post(SPECS, headers=admin, json=change).json()
+    assert saved["saved"] == 1 and saved["spec_revision"] != spec_data.query["spec_revision"]
+    assert saved["result"]["spec_revision"] == saved["spec_revision"]
+    assert saved["result"]["lines"] == [pending]
+    assert (saved["result"]["net"], saved["result"]["vat"]) == (100, 8)
+    classified = dict(group="Hàng rời", type="Than", net=100, vat=8, lines=1, tonQty=1.25)
+    remainder = dict(group="Chưa xác định mặt hàng", type="Chưa xác định mặt hàng",
+                     net=100, vat=8, lines=1, tonQty=None)
+    for mode, parts in (("posted", [classified, remainder]), ("issued", [classified])):
+        current = saved["report"]["months"][0][mode].copy()
+        assert current.pop("goods_splits") == {"": parts}
+        assert current == old["months"][0][mode]
+    assert saved["report"]["months"][1:] == old["months"][1:]
+    assert business_api.load_report() == old
+    assert client.post(SPECS, headers=admin, json=change).status_code == 409
+    assert client.post(SPEC_SEARCH, headers=admin, json=_blank_query(spec_data)).status_code == 409
+    path = f"/api/business/export?report_id={old['report_id']}&month=1&spec_revision="
+    assert client.get(path + spec_data.query["spec_revision"], headers=admin).status_code == 409
+    exported = client.get(path + saved["spec_revision"], headers=admin)
+    sheet = load_workbook(BytesIO(exported.content))["DT mặt hàng"]
+    assert next(r for r in sheet.values if r[2] == "Trống tên trên Bravo") == (
+        "Hàng rời", "Than", "Trống tên trên Bravo", 1, 100, 8, 108, 1.25)
+    assert next(r[3:] for r in sheet.values if r[2] == "Chưa xác định mặt hàng") == (1, 100, 8, 108, None)
+    # An unissued row with no weight can be identified without manufacturing a zero or an issued sale.
+    final = client.post(SPECS, headers=admin, json=_confirmation(spec_data, pending, option="service")).json()
+    assert final["result"]["total"] == final["result"]["net"] == final["result"]["vat"] == 0
+    month = final["report"]["months"][0]
+    assert month["issued"] == saved["report"]["months"][0]["issued"]
+    assert month["posted"]["goods_splits"][""] == [
+        classified, dict(group="Dịch vụ và thu nhập khác", type="Dịch vụ không gắn mặt hàng",
+                         lines=1, net=100, vat=8, tonQty=None),
+    ]
+
+
+def test_confirmation_note_correction_and_reset_are_audited(api, spec_data):
+    line, = _blank_page(api, spec_data, number="1")["lines"]
+    for option, state in (("note", "noted"), ("coal", "done"), ("sand", "done"), ("reset", "pending")):
+        body = _confirmation(spec_data, line, option=option, note=f"  Lý do {option}  ")
+        assert api.client.post(SPECS, headers=spec_data.admin, json=dict(body, note="  ")).status_code == 422
+        if option == "reset":
+            # A note must not silently undo a confirmation.
+            assert api.client.post(SPECS, headers=spec_data.admin, json=dict(body, option="note")).status_code == 409
+        saved = api.client.post(SPECS, headers=spec_data.admin, json=body).json()
+        spec_data.query["spec_revision"] = saved["spec_revision"]
+        previous = line
+        line, = _blank_page(api, spec_data, state=state, number="1")["lines"]
+        assert line["version"] > previous["version"] and line["history"][0]["note"] == f"Lý do {option}"
+        if option in ("note", "reset"):
+            assert saved["report"]["months"] == spec_data.report["months"]
+        else:
+            part, = saved["report"]["months"][0]["issued"]["goods_splits"][""]
+            assert part["type"] == ("Than" if option == "coal" else "Cát")
+    assert line["option"] == "" and len(line["history"]) == 4
+
+
+def test_confirmation_rejects_wrong_queue_batch_invalid_notes_and_injected_amounts(api, spec_data):
+    admin, client = spec_data.admin, api.client
+    pending, issued = _blank_page(api, spec_data)["lines"]
+    named = _spec_lines(api, spec_data)[0]
+    valid = _confirmation(spec_data, issued)
+    entry, = valid["selection"]
+    for filters in (dict(queue="missing", source="KALY"), dict(queue="spec", service_ids=[900]),
+                    dict(queue="spec", review_group="unmatched")):
+        assert client.post(SPEC_SEARCH, headers=admin, json=_blank_query(spec_data, **filters)).status_code == 422
+    for change in (dict(note="  "), dict(note=""), dict(option="note", note="\t"),
+                   dict(option="bag25"), dict(option="note", net=999), dict(selection=[dict(entry, vat=1)]),
+                   dict(selection=[dict(entry, quantity=300)]), dict(selection=[dict(entry, group="Hàng khác")])):
+        rejected = client.post(SPECS, headers=admin, json=valid | change)
+        assert rejected.status_code == 422 and "private-confirmation" not in rejected.text
+    for change in (dict(view={"queue": "spec"}), dict(view=None), dict(month=2),
+                   dict(selection=[entry, *_confirmation(spec_data, pending)["selection"]]),
+                   dict(selection=[entry, entry]), dict(selection=[dict(entry, key=named["key"])]),
+                   dict(selection=[dict(entry, fingerprint=KEY)]), dict(selection=[dict(entry, version=1)]),
+                   dict(selection=[dict(key=entry["key"], version=0)]), dict(report_id=KEY)):
+        rejected = client.post(SPECS, headers=admin, json=valid | change)
+        assert rejected.status_code == 409 and "private-confirmation" not in rejected.text
+    assert client.post(SPECS, headers=admin, json=_confirmation(spec_data, pending, mode="issued")).status_code == 409
+    assert _blank_page(api, spec_data)["lines"] == [pending, issued]
+    assert _spec_lines(api, spec_data)[0] == named
+
+
+def test_confirmation_zero_and_vat_only_are_for_notes_only(api, spec_data, invoices):
+    for i, vat in ((6, 0), (7, -8)):
+        invoices.rows[i] = invoices.rows[i]._replace(commodity=None, cargo_name="", cargo_issue="values",
+                                                    amount=0, tax=vat, qty=0, gross=vat, subtotal=0, vat=vat)
+    original = spec_data.refresh()
+    spec_data.query["report_id"] = original["report_id"]
+    for group, vat in (("zero", 0), ("vat_only", -8)):
+        result = _blank_page(api, spec_data, review_group=group)
+        assert (result["net"], result["vat"], result["total"]) == (0, vat, 1)
+        target, = result["lines"]
+        assert target["review_group"] == group
+        body = _confirmation(spec_data, target)
+        assert api.client.post(SPECS, headers=spec_data.admin, json=body).status_code == 422
+        note = api.client.post(SPECS, headers=spec_data.admin, json=dict(body, option="note")).json()
+        assert note["report"]["months"] == original["months"]
+        spec_data.query["spec_revision"] = note["spec_revision"]
+        noted, = _blank_page(api, spec_data, review_group=group, state="noted")["lines"]
+        assert noted["option"] == "note"
+
+
+@pytest.mark.parametrize("change", [dict(service=901), dict(review_evidence="private-changed-text")])
+def test_confirmation_rechecks_source_without_relying_on_aggregate_amounts(api, spec_data, invoices, change):
+    client, admin = api.client, spec_data.admin
+    line, = _blank_page(api, spec_data, number="1")["lines"]
+    body = _confirmation(spec_data, line)
+    saved = client.post(SPECS, headers=admin, json=body).json()
+    spec_data.query["spec_revision"] = saved["spec_revision"]
+    done, = _blank_page(api, spec_data, state="done")["lines"]
+    edit = _confirmation(spec_data, done, option="sand")
+    invoices.rows[0] = invoices.rows[0]._replace(**change)
+    assert client.post(SPECS, headers=admin, json=edit).status_code == 409
+    fresh = spec_data.refresh()
+    assert fresh["months"] == spec_data.report["months"]
+    assert fresh["report_id"] != edit["report_id"]
+    assert client.post(SPECS, headers=admin, json=edit).status_code == 409
+    assert client.get(REPORT, headers=admin).json()["report"]["months"] == fresh["months"]
+    spec_data.query["report_id"] = fresh["report_id"]
+    changed, = _blank_page(api, spec_data, number="1")["lines"]
+    assert changed["fingerprint"] != done["fingerprint"] and changed["changed"] and not changed["option"]
+    assert "private-changed-text" not in str(changed)
+    assert changed["history"][0]["previous_source"]
+    assert client.post(SPECS, headers=admin, json=dict(edit, report_id=fresh["report_id"])).status_code == 409
+
+
+def test_legacy_report_without_blank_membership_still_supports_named_specs(api, spec_data):
+    import json
+    from copy import deepcopy
+    from backend import business_data
+
+    line, = _blank_page(api, spec_data, number="1")["lines"]
+    legacy = deepcopy(spec_data.report)
+    legacy.pop("report_id")
+    for names in legacy["spec_index"].values():
+        names.pop("", None)
+    business_data.report_path().write_text(json.dumps(legacy), encoding="utf-8")
+    shown = api.client.get(REPORT, headers=spec_data.admin).json()
+    assert shown["spec_ready"] and not shown["confirmation_ready"]
+    spec_data.query["report_id"] = shown["report"]["report_id"]
+    for route, body in ((SPEC_SEARCH, _blank_query(spec_data)), (SPECS, _confirmation(spec_data, line))):
+        assert api.client.post(route, headers=spec_data.admin, json=body).status_code == 409
+    named, _ = _spec_lines(api, spec_data, queue="spec")
+    update = _spec_update(spec_data, named, option="bag25", view=dict(queue="spec"))
+    saved = api.client.post(SPECS, headers=spec_data.admin, json=update)
+    assert saved.status_code == 200
+    assert set(saved.json()["report"]["months"][0]["posted"]["goods_splits"]) == {"KALY"}
+
+
+def test_confirmation_secondary_filters_keep_signed_totals_and_hints_separate(api, spec_data, invoices, monkeypatch):
+    from backend.bravo.invoices import line_key
+
+    for i, reason in enumerate(("ambiguous", "status", "adjustment"), 6):
+        amount, vat = (-40, -3) if reason == "adjustment" else (100, 8)
+        invoices.rows[i] = invoices.rows[i]._replace(commodity=None, cargo_name="", cargo_issue=reason,
+                                                    amount=amount, tax=vat, gross=amount + vat, subtotal=amount, vat=vat)
+    report = spec_data.refresh()
+    spec_data.query["report_id"] = report["report_id"]
+    hint = {"code": "coal", "label": "Than", "reason": "Đối chiếu chứng từ"}
+    monkeypatch.setattr(business_api.specs, "suggestions", lambda _: {line_key(invoices.rows[0]): hint})
+    summary = _blank_page(api, spec_data)
+    assert (summary["total"], summary["net"], summary["vat"]) == (5, 360, 29)
+    for label, net, vat in (("ambiguous", 100, 8), ("other", 100, 8), ("adjustment", -40, -3)):
+        group = _blank_page(api, spec_data, review_group=label)
+        assert (group["total"], group["net"], group["vat"]) == (1, net, vat)
+        assert group["lines"][0]["review_group"] == label
+    suggested, = _blank_page(api, spec_data, review_group="suggested")["lines"]
+    assert suggested["suggestion"] == hint and suggested["review_group"] == "unmatched"
+    assert not suggested["option"] and suggested["version"] == 0
+    assert api.client.get(REPORT, headers=spec_data.admin).json()["report"]["months"] == report["months"]

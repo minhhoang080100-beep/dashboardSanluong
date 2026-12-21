@@ -54,7 +54,7 @@ function cards(ctx, tab) {
     const g = ctx.goodsPaths;
     return [original,
       ['Đã phân nhóm hàng',fmt(g.assigned),fmt(g.assignedLines)+' dòng · trước VAT'],
-      ['Chờ xác nhận',fmt(g.review),fmt(g.reviewLines)+' dòng đã có tên Bravo'],
+      ['Chờ bổ sung quy cách',fmt(g.review),fmt(g.reviewLines)+' dòng đã có tên Bravo'],
       ['Chưa xác định mặt hàng',fmt(ctx.missing),fmt(ctx.missingLines)+' dòng thiếu mặt hàng'],
     ];
   }
@@ -271,10 +271,10 @@ function focusSelection(group) {
   });
 }
 
-function MissingGoodsSummary({ctx,manage,canLookup}) {
+function MissingGoodsSummary({ctx,canReview,canLookup,canConfirm}) {
   // Restrict the existing service-tonnage calculation to unclassified lines.
   // Only the quantity is available by unit, never prorate the invoice amount.
-  const audit = ctx.audit.filter(a => a.goods['']?.lines).map(a => ({goods: {'': a.goods['']}}));
+  const audit = ctx.missingByMonth.filter(g => g?.lines).map(g => ({goods: {'': g}}));
   const {total} = businessTable({audit}, 'unitTons');
   const units = Object.entries(sites).map(([key,label],i) => [key,label,total?.[i+1]])
     .filter(([, , value]) => Number.isFinite(value));
@@ -286,14 +286,14 @@ function MissingGoodsSummary({ctx,manage,canLookup}) {
       )}</dl>
       <p>Một lô hàng có thể có nhiều dịch vụ. Không cộng số tấn này vào sản lượng thông qua.</p>
     </> : <p>Chưa đủ dữ liệu để tách tấn dịch vụ theo đơn vị cho nhóm này.</p>}
-    {!canLookup && <p className="biz-missing-access">
-      {manage ? 'Bản tổng hợp chưa hỗ trợ xem từng dòng. Cần kết nối trực tiếp với Bravo và cập nhật báo cáo để tra cứu hóa đơn.'
+    {!canLookup && !canConfirm && <p className="biz-missing-access">
+      {canReview ? 'Bản tổng hợp chưa hỗ trợ xem từng dòng. Cần kết nối trực tiếp với Bravo và cập nhật báo cáo để tra cứu hóa đơn.'
         : 'Bạn có quyền xem số tổng hợp. Để tra cứu từng dòng hóa đơn, hãy liên hệ quản trị viên phụ trách cả hai xí nghiệp.'}
     </p>}
   </aside>;
 }
 
-function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
+function ReportTable({ctx,tab,selection,navigate,busy,canReview,canLookup,canConfirm}) {
   const controls=useRef(null);
   const choices = tab==='goods' && !ctx.goodsPaths
     ? [['goods','Theo mặt hàng'], ...views.goods.slice(3)]
@@ -324,9 +324,11 @@ function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
     }
     if (view==='groups' && (parent!=null || ctx.goodsPaths.types[label]?.length)) return ()=>drill({view:'types',group:label});
     if (view==='types' && count!=null) return ()=>drill({view:'sources',group:parent,kind:label});
-    if (view==='missing' && canLookup) {
+    if (view==='missing' && (canLookup || canConfirm)) {
       const item = ctx.months.find((m)=>monthLabel(m.month)===label);
-      if (item) return ()=>navigate({tab:'invoices', month:String(item.month), view:'missingOnly'});
+      if (item) return ()=>navigate(canLookup
+        ? {tab:'invoices', month:String(item.month), view:'missingOnly'}
+        : {month:String(item.month), view:'confirm'});
     }
     return null;
   }
@@ -362,7 +364,7 @@ function ReportTable({ctx,tab,selection,navigate,busy,manage,canLookup}) {
       {group==='Chờ xác nhận' && <p>Đá và quặng chưa rõ loại được giữ riêng. Phân bón thiếu quy cách chưa xếp vào hàng bao.</p>}
       {group && <p>CSV xuất phần đang xem. Excel gồm toàn bộ kỳ đã chọn.</p>}
     </div>}
-    {view==='missing' && ctx.missingLines>0 && <MissingGoodsSummary ctx={ctx} manage={manage} canLookup={canLookup}/>}
+    {view==='missing' && ctx.missingLines>0 && <MissingGoodsSummary ctx={ctx} canReview={canReview} canLookup={canLookup} canConfirm={canConfirm}/>}
     {view==='methods' && <p className="biz-advice">Chỉ gồm các dòng cần phân loại thêm. Mỗi dòng đã được tính trong bảng mặt hàng. Cần kiểm tra các dòng suy ra trước khi chốt.</p>}
     <div className={view==='groups' ? 'biz-goods-groups' : undefined}>
       <Table model={model} title={heading} rowAction={rowAction} key={[view,ctx.mode,ctx.period,combined,group,kind].join(':')}/>
@@ -411,11 +413,11 @@ function BusinessYear({snapshot, busy, onYear}) {
   </select></label>;
 }
 
-function MonthActions({ctx, navigate, editSpecs=false}) {
+function MonthActions({ctx, navigate, view}) {
   return <div className="biz-row biz-quarter-actions">
-    <strong>{editSpecs?'Bổ sung quy cách': 'Thao tác chi tiết'} theo tháng</strong>
+    <strong>{view==='confirm'?'Xác nhận mặt hàng':view==='specs'?'Bổ sung quy cách':'Thao tác chi tiết'} theo tháng</strong>
     <div className="biz-actions">{ctx.months.map(({month})=><button type="button" key={month}
-      onClick={()=>navigate({month:String(month), ...(editSpecs?{view:'specs'}:{})})}>{monthLabel(month)}</button>)}</div>
+      onClick={()=>navigate({month:String(month), ...(view?{view}:{})})}>{monthLabel(month)}</button>)}</div>
   </div>;
 }
 
@@ -428,8 +430,9 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
   const ctx=selectReport(snapshot,selection.month,mode);
   const pending=adjustments.filter((a)=>a.report_id===report.report_id && a.status==='pending' && ctx.months.some(m=>m.month===a.month)).length;
   const canLookup=manage && snapshot.can_lookup_invoices===true;
-  const specs=tab==='goods' && ctx.goodsPaths && snapshot.can_edit_specs && !readOnlyPreview;
-  const editing=specs && !ctx.quarter && selection.view==='specs';
+  const specs=tab==='goods' && ctx.goodsPaths && snapshot.can_edit_specs && !snapshot.historical && !readOnlyPreview;
+  const confirming=selection.view==='confirm';
+  const editing=specs && !ctx.quarter && (selection.view==='specs' || confirming);
   const switchBar=useRef(null);
 
   function navigate(next) {
@@ -488,16 +491,29 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
         <button className="biz-link" type="button" onClick={()=>navigate({tab:'revenue'})}>Xem doanh thu <ArrowRight size={15}/></button></div>}
     {tab==='overview' && <Overview ctx={ctx} navigate={navigate} pending={pending} manage={manage}/>}
     {tab==='volume' && <p className="biz-advice">Số tấn trên hóa đơn có thể lặp khi cùng một lô hàng dùng nhiều dịch vụ. Xem sản lượng thông qua trong mục Khai thác.</p>}
-    {specs && !editing && <div className="biz-row spec-entry">
-      <div><strong>{fmt(ctx.goodsPaths.reviewLines)} dòng chờ xác nhận</strong>
-        <p className="biz-note">Đã phân nhóm thủ công {fmt(ctx.goodsPaths.supplementedLines)} / {fmt(ctx.goodsPaths.supplementedLines+ctx.goodsPaths.reviewLines)} dòng cần bổ sung quy cách.</p></div>
-      {ctx.quarter ? <MonthActions ctx={ctx} navigate={navigate} editSpecs/> :
-        <button className="biz-accent" type="button" disabled={busy} onClick={()=>navigate({view:'specs'})}>
-          <FilePenLine size={16}/>Bổ sung quy cách</button>}
+    {specs && !editing && <div className="spec-entries">
+      <div className="biz-row spec-entry">
+        <div><strong>{fmt(ctx.goodsPaths.reviewLines)} dòng chờ xác nhận quy cách</strong>
+          <p className="biz-note">Đã bổ sung quy cách cho {fmt(ctx.goodsPaths.namedSupplementedLines)} dòng có tên Bravo.</p></div>
+        {ctx.quarter ? <MonthActions ctx={ctx} navigate={navigate} view="specs"/> :
+          <button className="biz-accent" type="button" disabled={busy} onClick={()=>navigate({view:'specs'})}>
+            <FilePenLine size={16}/>Bổ sung quy cách</button>}
+      </div>
+      <div className="biz-row spec-confirm-entry">
+        <div><strong>{fmt(ctx.missingLines)} dòng chưa xác định mặt hàng</strong>
+          <p className="biz-note">Đã xác nhận {fmt(ctx.goodsPaths.missingSupplementedLines)} dòng.
+            {ctx.missingLines>0 && selection.view!=='missing'
+              ? <> <button type="button" className="biz-link" disabled={busy} onClick={()=>navigate({view:'missing'})}>Xem theo tháng<ChevronRight size={15} aria-hidden="true"/></button></>
+              : ' Có thể xem lại, sửa hoặc hủy.'}</p></div>
+        {ctx.quarter ? <MonthActions ctx={ctx} navigate={navigate} view="confirm"/> :
+          <button className="biz-accent" type="button" disabled={busy} onClick={()=>navigate({view:'confirm'})}>
+            <Package size={16}/>Xác nhận mặt hàng</button>}
+      </div>
     </div>}
-    {editing && <BusinessSpecs key={[ctx.period,mode,report.report_id].join(':')} ctx={ctx} ready={snapshot.spec_ready}
+    {editing && <BusinessSpecs key={[selection.view,ctx.period,mode,report.report_id].join(':')} ctx={ctx}
+      queue={confirming?'missing':'spec'} ready={confirming?snapshot.confirmation_ready:snapshot.spec_ready}
       onClose={()=>navigate({view:'groups'})} onSave={onSaveSpecs} onForbidden={onForbidden} busy={busy}/>}
-    {!editing && tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
+    {!specs && tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
       <button type="button" className="biz-attention" onClick={()=>navigate({view:'missing'})}>
         <CircleAlert size={17}/><span>{fmt(ctx.missingLines)} dòng thiếu mặt hàng · Xem theo tháng</span><ArrowRight size={17}/>
       </button>}
@@ -505,7 +521,8 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
       <CircleAlert aria-hidden="true" size={17}/>{ctx.revenueNotes.warning}
     </p>}
     {(tab==='volume' || tab==='revenue') && <Trend ctx={ctx} tab={tab} onSelect={(month)=>navigate({month})}/>}
-    {!editing && views[tab] && <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} selection={selection} navigate={navigate} manage={manage} canLookup={canLookup}/>}
+    {!editing && views[tab] && <ReportTable ctx={ctx} tab={tab} key={tab} busy={busy} selection={selection} navigate={navigate}
+      canReview={manage || specs} canLookup={canLookup} canConfirm={specs && snapshot.confirmation_ready}/>}
     {ctx.quarter && manage && (tab==='adjustments'||(tab==='invoices' && canLookup)) && <MonthActions ctx={ctx} navigate={navigate}/>}
     {tab==='invoices' && manage && !ctx.quarter && <BusinessInvoices key={[ctx.period,mode,report.report_id,selection.view].join(':')} ctx={ctx}
       enabled={canLookup} onForbidden={onForbidden} missingOnly={selection.view==='missingOnly'}/>}
@@ -559,13 +576,15 @@ export default function Business({ user, onBusy, initialSelection }) {
     setError(message);
   }
   async function saveSpecs(payload) {
-    if (readOnlyPreview || busy || !snapshot.can_edit_specs) throw new Error('Hiện chưa thể ghi quy cách.');
+    const confirming=payload.view?.queue==='missing';
+    if (readOnlyPreview || busy || !snapshot.can_edit_specs || snapshot.historical
+      || !(confirming?snapshot.confirmation_ready:snapshot.spec_ready)) throw new Error('Hiện chưa thể lưu thay đổi mặt hàng.');
     setBusy(true);
     onBusy(true);
     try {
       const data=await apiRequest('/business/goods/specs',{method:'POST',body:payload});
       if (data?.report?.report_id!==snapshot.report.report_id || !data.spec_revision || data.saved!==payload.selection.length) {
-        throw new Error('Tải lại báo cáo để kiểm tra kết quả lưu quy cách.');
+        throw new Error('Tải lại báo cáo để kiểm tra kết quả lưu.');
       }
       setSnapshot((old)=>({...old,report:data.report,spec_revision:data.spec_revision}));
       return data;

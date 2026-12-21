@@ -4,20 +4,22 @@ from decimal import Decimal
 from math import isclose
 
 if __package__:
-    from .bravo.invoices import _invoice_number, line_key
+    from .bravo.invoices import _invoice_number, line_key, review_group
     from .bravo.model import ACCOUNTS, dong, is_published
     from .bravo.reconcile import _number
+    from .bravo.suggestions import suggestions
     from .bravo.tonnage import normalize_unit
     from .business_data import report_digest
-    from .business_goods import BAG, BULK, OTHER, PENDING, classify_goods
+    from .business_goods import BAG, BULK, CONFIRM_CHOICES, MISSING, OTHER, PENDING, classify_goods
     from .control_store import ControlError, require_scope, _iso
 else:
-    from bravo.invoices import _invoice_number, line_key
+    from bravo.invoices import _invoice_number, line_key, review_group
     from bravo.model import ACCOUNTS, dong, is_published
     from bravo.reconcile import _number
+    from bravo.suggestions import suggestions
     from bravo.tonnage import normalize_unit
     from business_data import report_digest
-    from business_goods import BAG, BULK, OTHER, PENDING, classify_goods
+    from business_goods import BAG, BULK, CONFIRM_CHOICES, MISSING, OTHER, PENDING, classify_goods
     from control_store import ControlError, require_scope, _iso
 
 
@@ -36,6 +38,8 @@ _OTHER = {"other": ("Mặt hàng khác", OTHER, "Mặt hàng khác")}
 
 
 def choices(source):
+    if source == "":
+        return CONFIRM_CHOICES
     group, kind = classify_goods(source)
     if group != PENDING:
         return {}
@@ -78,7 +82,7 @@ def _pending(rows):
         source = (r.cargo_name or "").strip() if r.commodity is not None else ""
         unit = ACCOUNTS.get((r.account or "").strip())
         if (not unit or getattr(r, "cargo_source", None) == "service"
-                or classify_goods(source)[0] != PENDING):
+                or classify_goods(source)[0] not in (PENDING, MISSING)):
             continue
         key = line_key(r)
         qty = str(Decimal(str(r.qty))) if r.qty is not None else None
@@ -90,6 +94,8 @@ def _pending(rows):
             r.account, r.category, str(r.service), r.service_name, str(r.commodity), source,
             getattr(r, "cargo_source", None), qty, uom, dong(r.amount), dong(r.tax),
         ]
+        if not source:
+            fields.extend([getattr(r, "cargo_issue", None), getattr(r, "review_evidence", None)])
         fingerprint = report_digest(fields)
         payment_peer = None
         if type(r.invoice_status) is int and r.invoice_status in (1, 2):
@@ -194,13 +200,23 @@ def project(store, report):
     return public, revision
 
 
-def verified_rows(report, rows, month, mode):
+def confirmation_ready(report):
+    """Legacy snapshots without blank-item membership can still edit named goods."""
+    index = report.get("spec_index")
+    return index is not None and all(
+        not m["posted"]["audit"]["goods"].get("", {}).get("lines") or "" in index.get(str(m["month"]), {})
+        for m in report["months"])
+
+
+def verified_rows(report, rows, month, mode, *, queue="spec"):
     # Recheck identities even if two equal-value invoices have been swapped.
-    if "spec_index" not in report:
+    missing = queue == "missing"
+    if "spec_index" not in report or (missing and not confirmation_ready(report)):
         raise ControlError(409, "GOODS_INDEX_MISSING",
                            "Cần cập nhật báo cáo từ Bravo trước khi bổ sung quy cách.")
     index = {m: block for m, block in report["spec_index"].items() if not month or int(m) == month}
-    pending = list(_pending(rows))
+    pending = [(r, item) for r, item in _pending(rows)
+               if item["source"] or missing or "" in index.get(str(item["month"]), {})]
     current = _index(pending)
     # Snapshots written before the payment fix retain only exact fingerprints.
     for m, names in current.items():
@@ -209,7 +225,17 @@ def verified_rows(report, rows, month, mode):
                 block.pop("payment_keys", None)
     if current != index:
         _conflict()
-    return [(r, item) for r, item in pending if mode == "posted" or item["issued"]]
+    hints = suggestions(rows) if missing else {}
+    result = []
+    for r, item in pending:
+        if (item["source"] == "") != missing or (mode == "issued" and not item["issued"]):
+            continue
+        if missing:
+            item["review_group"] = review_group(dict(quantity=r.qty, net=item["net"], vat=item["vat"],
+                                                      reason=getattr(r, "cargo_issue", None)))
+            item["suggestion"] = hints.get(item["line_key"])
+        result.append((r, item))
+    return result
 
 
 def _matches(entry, item):
@@ -226,6 +252,11 @@ def _event(entry, item):
 def page(store, user, year, rows, body, size, expected=None):
     wanted = _number(body.number)
     entries, total, options = [], 0, {}
+    net = vat = 0
+    missing = body.queue == "missing"
+    ordered = sorted(rows, key=lambda pair: pair[0].booked, reverse=True)
+    if missing:
+        ordered.sort(key=lambda pair: -abs(pair[1]["net"]))
     with store._db() as db:
         db.execute("BEGIN")
         require_editor(store._actor(db, user))
@@ -233,7 +264,7 @@ def page(store, user, year, rows, body, size, expected=None):
         revision = _revision(latest)
         if expected is not None and expected != revision:
             _conflict()
-        for r, item in sorted(rows, key=lambda pair: pair[0].booked, reverse=True):
+        for r, item in ordered:
             name = item["source"]
             if body.source and body.source != name:
                 continue
@@ -241,6 +272,13 @@ def page(store, user, year, rows, body, size, expected=None):
             if wanted and _number(number) != wanted:
                 continue
             key = item["line_key"]
+            if missing:
+                group = body.review_group
+                if ((body.service_ids and r.service not in body.service_ids)
+                        or (body.line_ref and not key.startswith(body.line_ref.lower()))
+                        or (group == "suggested" and not item["suggestion"])
+                        or (group not in ("all", "suggested") and group != item["review_group"])):
+                    continue
             entry = latest.get(key)
             changed = entry is not None and not _matches(entry, item)
             option = entry["option"] if entry and not changed else ""
@@ -250,6 +288,8 @@ def page(store, user, year, rows, body, size, expected=None):
                     or (body.state == "noted" and option != "note")):
                 continue
             total += 1
+            net += item["net"]
+            vat += item["vat"]
             if not (body.page - 1) * size < total <= body.page * size:
                 continue
             options[name] = [dict(code=k, label=v[0], group=v[1], type=v[2]) for k, v in available.items()]
@@ -265,7 +305,10 @@ def page(store, user, year, rows, body, size, expected=None):
                 uom=(r.uom or "").strip(), net=item["net"], history=history,
                 option=option if resolved or option == "note" else "", changed=changed,
             ))
-    return dict(page=body.page, pages=(total + size - 1) // size, total=total,
+            if missing:
+                entries[-1].update(fingerprint=item["fingerprint"], service_id=r.service, vat=item["vat"],
+                                   suggestion=item["suggestion"], review_group=item["review_group"])
+    return dict(page=body.page, pages=(total + size - 1) // size, total=total, net=net, vat=vat,
                 lines=entries, options=options, spec_revision=revision)
 
 
@@ -276,6 +319,14 @@ def save(store, user, year, rows, body):
         _conflict()
     source = targets[0]["source"]
     note = body.note.strip()
+    if not source:
+        if (len(targets) != 1 or not body.view or body.view.queue != "missing"
+                or body.selection[0].fingerprint != targets[0]["fingerprint"]):
+            _conflict()
+        if not note:
+            raise ControlError(422, "MISSING_GOODS_REASON", "Ghi căn cứ trước khi lưu xác nhận mặt hàng.")
+        if targets[0]["review_group"] in ("zero", "vat_only") and body.option not in ("note", "reset"):
+            raise ControlError(422, "NOTE_ONLY", "Dòng bằng 0 hoặc chỉ có VAT chỉ được ghi chú.")
     if body.option not in (*choices(source), "reset", "note") or not note.isprintable() or (
             body.option == "note" and not note):
         raise ControlError(422, "INVALID_GOODS_SPEC", "Chọn quy cách phù hợp hoặc ghi rõ thông tin cần bổ sung.")
@@ -286,6 +337,9 @@ def save(store, user, year, rows, body):
             key = item["line_key"]
             previous = latest.get(key)
             if (previous["id"] if previous else 0) != selected[key]:
+                _conflict()
+            if (not source and body.option == "note" and previous and _matches(previous, item)
+                    and previous["option"] in choices(source)):
                 _conflict()
             if body.option == "reset" and (not previous or previous["option"] == "reset"
                                           or not _matches(previous, item)):

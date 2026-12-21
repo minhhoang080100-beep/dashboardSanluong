@@ -552,6 +552,82 @@ test('an incomplete split falls back to the original Bravo totals', () => {
   assert.equal(selectReport(data,'2','posted').goodsPaths,null);
 });
 
+function blankSourceFixture() {
+  const data = goodsFixture();
+  const [jan,feb] = data.report.months;
+  const missing = 'Chưa xác định mặt hàng';
+  const stone = {group:'Hàng rời',type:'Đá trắng'};
+  const classified = {...stone,lines:2,net:60,vat:6,tonQty:2.25};
+  jan.posted.audit.goods = {'':{lines:4,net:100,vat:11,tonQty:2.25,tonByUnit:{cl:2.25}}};
+  jan.posted.goods_splits = {'':[classified,{group:missing,type:missing,lines:2,net:40,vat:5,tonQty:null}]};
+  jan.issued.audit.goods = {'':{lines:2,net:60,vat:6,tonQty:2.25}};
+  jan.issued.goods_splits = {'':[classified]};
+  const goods = feb.posted.audit.goods;
+  goods[''] = goods.NPK;
+  delete goods.NPK;
+  feb.posted.goods_splits = {'Đá':[{...stone,...goods['Đá']}]};
+  return data;
+}
+
+test('confirmed blank names and pending specifications reconcile by source, month and invoice scope', () => {
+  const data = blankSourceFixture();
+  const original = structuredClone(data);
+  const ctx = selectReport(data,'','posted');
+  const paths = ctx.goodsPaths;
+  assert.deepEqual([paths.supplementedLines,paths.missingSupplementedLines,paths.namedSupplementedLines],[3,2,1]);
+  assert.deepEqual([paths.assigned,paths.assignedLines,paths.reviewLines,ctx.missingLines,ctx.missing],[160,3,0,3,140]);
+  assert.deepEqual(ctx.missingByMonth.map(g=>g.lines),[2,1]);
+  for (const view of ['groups','types','sources']) {
+    const model = businessTable(ctx,view);
+    assert.deepEqual(model.total.slice(-5),[6,300,26,326,2.25]);
+    assert.deepEqual(model.total.slice(-5).map((_,i)=>model.rows.reduce((sum,r)=>sum+(r.at(i-5)??0),0)),model.total.slice(-5));
+    assert.match(model.note,/2 dòng được nhân viên phân loại/);
+    assert.match(model.note,/1 dòng đã được bổ sung quy cách/);
+  }
+  const types = businessTable(ctx,'types',false,{group:'Hàng rời'});
+  assert.deepEqual(types.rows[0],['Đá trắng','Hàng rời',3,160,13,173,2.25]);
+  const sources = businessTable(ctx,'sources',false,{group:'Hàng rời',kind:'Đá trắng'});
+  assert.match(businessCsv(sources,[]),/"Trống tên trên Bravo";"Hàng rời";"Đá trắng";2;60;6;66;2,25/);
+  assert.deepEqual(businessTable(ctx,'missing').rows,[
+    ['Tháng 01',2,40,5,45,null],['Tháng 02',1,100,8,108,0],
+  ]);
+  assert.deepEqual(businessTable(ctx,'missing').total,['Tổng cộng',3,140,13,153,0]);
+  const jan = selectReport(data,'1','posted');
+  assert.equal(jan.missingByMonth[0].tonByUnit,undefined);
+  assert.equal(jan.audit[0].goods[''].tonByUnit.cl,2.25);
+  assert.deepEqual(businessTable(jan,'methods').rows.map(r=>r.slice(1)),[[2,60,6,66,2.25],[2,40,5,45,null]]);
+  assert.match(businessCsv(businessTable(jan,'missing'),[]),/"Tháng 01";2;40;5;45;\r\n/);
+  const issued = selectReport(data,'1','issued');
+  assert.deepEqual([issued.missing,issued.missingLines,issued.missingByMonth],[0,0,[null]]);
+  assert.equal(businessTable(issued,'missing').total,null);
+  assert.deepEqual(businessTable(issued,'methods').rows.map(r=>r.slice(1)),[[2,60,6,66,2.25]]);
+  assert.match(businessTable(issued,'groups').note,/Không còn dòng chưa xác định mặt hàng/);
+  assert.match(businessTable(issued,'invoiceTons').note,/phân loại gốc/);
+  assert.equal(businessTable(issued,'invoiceTons').total[1],2.25);
+  assert.deepEqual(data,original);
+});
+
+test('confirmed blank names are isolated by quarter and invalid partitions fall back to Bravo', () => {
+  const data = blankSourceFixture();
+  const [jan,feb] = data.report.months;
+  data.report.months.push({...feb,month:3}, {...jan,month:4});
+  data.report.asOf = '08:00 ngày 20/04/2026';
+  const first = selectReport(data,'Q1','posted');
+  const second = selectReport(data,'Q2','posted');
+  assert.deepEqual([first.missingLines,first.missing,first.goodsPaths.supplementedLines],[4,240,4]);
+  assert.deepEqual([second.missingLines,second.missing,second.goodsPaths.supplementedLines],[2,40,2]);
+  assert.deepEqual(businessTable(second,'missing').rows,[['Tháng 04',2,40,5,45,null]]);
+  assert.equal(selectReport(data,'Q2','issued').missingLines,0);
+  const parts = jan.posted.goods_splits[''];
+  for (const change of [{net:45},{vat:6},{lines:1},{type:'Không hợp lệ'},{tonQty:12}]) {
+    jan.posted.goods_splits[''] = [parts[0],{...parts[1],...change}];
+    const fallback = selectReport(data,'1','posted');
+    assert.equal(fallback.goodsPaths,null);
+    assert.deepEqual([fallback.missing,fallback.missingLines],[100,4]);
+    assert.deepEqual(businessTable(fallback,'missing').rows,[['Tháng 01',4,100,11,111,2.25]]);
+  }
+});
+
 test('two Bravo spellings of one type sum signed values and stale catalogues fall back to original names', () => {
   const data = fixture();
   const goods = data.report.months[0].posted.audit.goods;

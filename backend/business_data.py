@@ -301,7 +301,9 @@ def _spec_index(index, months):
             _fields(block, "keys tons", "payment_keys")
             keys, counts = block["keys"], block["tons"]
             peers = block.get("payment_keys", [])
-            _check(name and isinstance(keys, list) and len(keys) == m["posted"]["audit"]["goods"][name]["lines"])
+            goods = m["posted"]["audit"]["goods"]
+            _check(isinstance(name, str) and name in goods and isinstance(keys, list)
+                   and len(keys) == goods[name]["lines"])
             _check(isinstance(peers, list) and len(peers) <= m["issued"]["audit"]["goods"].get(name, {}).get("lines", 0))
             _check(isinstance(counts, list) and len(counts) == 2)
             for key in (*keys, *peers):

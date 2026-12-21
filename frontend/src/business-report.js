@@ -32,6 +32,8 @@ const byValue = (idx) => (a, b) => Math.abs(b[idx] || 0) - Math.abs(a[idx] || 0)
 const pull = (rows, field) => summary(rows, (r) => r[field]);
 const gross = (net, vat) => net == null || vat == null ? null : net + vat;
 const sourceAmounts = (parts) => parts.length ? [pull(parts, 0), pull(parts, 1)] : [null, null];
+const missingGoods = 'Chưa xác định mặt hàng';
+const blankSource = 'Trống tên trên Bravo';
 
 export function monthTons(stats) {
   return known(Object.values(stats.audit.goods), (g) => g.tonQty);
@@ -118,10 +120,12 @@ export function selectReport(snapshot, period, mode) {
   const stats = months.map((m) => m[mode]);
   const audit = stats.map((s) => s.audit);
   const goods = audit.flatMap((a) => Object.values(a.goods));
+  const goodsPaths = revenuePaths(snapshot.goods_catalog, stats);
+  const missingByMonth = goodsPaths?.missingByMonth ?? audit.map((a) => a.goods[''] ?? null);
   const days = months.map((m) => monthLabel(m.month));
   const name = days.length === 1 ? days[0] : days[0] + ' – ' + days.at(-1).slice(-2);
   return {
-    goodsPaths: revenuePaths(snapshot.goods_catalog, stats),
+    goodsPaths, missingByMonth,
     specRevision: snapshot.spec_revision, historical: snapshot.historical, quarters, quarter,
     report, periods, changes, mode, months, stats, audit, period: selected, name: (quarter ? quarter.label + ' · ' : '') + name + '/' + report.year,
     asOf: report.provisionalAsOf || report.asOf,
@@ -131,8 +135,8 @@ export function selectReport(snapshot, period, mode) {
     repeatTons: pull(stats, 'repeatTons'),
     unknownQty: goods.length ? summary(goods, (g) => g.tonBreakdown?.unknownQty) : null,
     hasUnits: goods.some((g) => g.tonByUnit),
-    missing: summary(audit, (a) => a.goods['']?.net ?? 0),
-    missingLines: summary(audit, (a) => a.goods['']?.lines ?? 0),
+    missing: summary(missingByMonth, (g) => g?.net ?? 0),
+    missingLines: summary(missingByMonth, (g) => g?.lines ?? 0),
     revenueNotes: revenueNotes(stats),
   };
 }
@@ -186,7 +190,8 @@ function groupGoods(audit) {
 }
 
 function validSplit(parts, original) {
-  if (!Array.isArray(parts) || !parts.length || parts.some((p) => !p?.group || !p.type)) return false;
+  if (!Array.isArray(parts) || !parts.length || parts.some((p) => !p?.group || !p.type
+    || !Number.isInteger(p.lines) || p.lines < 1 || (p.tonQty !== null && !Number.isFinite(p.tonQty)))) return false;
   if (['lines','net','vat'].some((key) => pull(parts,key) !== original[key])) return false;
   const tons = known(parts, (p) => p.tonQty);
   return original.tonQty == null ? tons === null : tons !== null && Math.abs(tons - original.tonQty) < 0.001;
@@ -199,7 +204,9 @@ function revenuePaths(catalog, stats) {
   const pending = new Set(stats.flatMap((s) => Object.keys(s.audit.goods)));
   const primary = catalog.groups;
   const items = [];
-  let supplementedLines = 0;
+  const missingByMonth = stats.map((s) => s.audit.goods[''] ?? null);
+  const confirmedBlank = [];
+  let namedSupplementedLines = 0;
   for (const {source,group,type} of catalog.entries) {
     if (!pending.delete(source)) continue;
     if (!group || !type) return null;
@@ -209,7 +216,7 @@ function revenuePaths(catalog, stats) {
       if (!paths.has(key)) paths.set(key, {source, group, type, parts: []});
       paths.get(key).parts.push(part);
     }
-    for (const {audit, goods_splits: splits} of stats) {
+    for (const [index, {audit, goods_splits: splits}] of stats.entries()) {
       if (!Object.hasOwn(audit.goods, source)) continue;
       const original = audit.goods[source];
       if (!splits || !Object.hasOwn(splits, source)) {
@@ -218,9 +225,17 @@ function revenuePaths(catalog, stats) {
       }
       const parts = splits[source];
       if (!validSplit(parts, original)) return null;
+      if (source === '') {
+        // A complete confirmation has no residual. Never fall back to the
+        // original blank-name amount or its per-site quantities in that case.
+        const rest = parts.filter((p) => p.group === missingGoods);
+        if (rest.length > 1 || parts.some((p) => (p.group === missingGoods) !== (p.type === missingGoods))) return null;
+        missingByMonth[index] = rest[0] ?? null;
+        confirmedBlank.push(...parts.filter((p) => p.group !== missingGoods));
+      }
       for (const part of parts) {
         add(part.group, part.type, part);
-        if (primary.includes(part.group)) supplementedLines += part.lines;
+        if (source && primary.includes(part.group)) namedSupplementedLines += part.lines;
       }
     }
     items.push(...paths.values());
@@ -229,15 +244,18 @@ function revenuePaths(catalog, stats) {
   if (pending.size) return null;
   const selected = items.filter((i)=>primary.includes(i.group)).flatMap((i)=>i.parts);
   const review = items.filter((i)=>i.group==='Chờ xác nhận').flatMap((i)=>i.parts);
+  const missingSupplementedLines = pull(confirmedBlank, 'lines');
   return {
-    items, primary, types: catalog.types || {}, supplementedLines,
+    items, primary, types: catalog.types || {}, missingByMonth, confirmedBlank,
+    namedSupplementedLines, missingSupplementedLines,
+    supplementedLines: namedSupplementedLines + missingSupplementedLines,
     assigned: pull(selected, 'net'), assignedLines: pull(selected, 'lines'),
     review: pull(review, 'net'), reviewLines: pull(review, 'lines'),
   };
 }
 
 function revenueBreakdown(ctx, view, filter = {}) {
-  const {items,primary,types,supplementedLines} = ctx.goodsPaths;
+  const {items,primary,types,namedSupplementedLines} = ctx.goodsPaths;
   const filtered = items.filter((i)=> (!filter.group || i.group === filter.group)
     && (!filter.kind || i.type === filter.kind));
   const headers = view==='groups' ? ['Nhóm hàng'] : view==='types'
@@ -258,7 +276,8 @@ function revenueBreakdown(ctx, view, filter = {}) {
     }
   } else {
     for (const {source,group,type,parts} of filtered) {
-      add(view==='groups' ? [group] : [source || 'Chưa xác định mặt hàng',group,type], parts);
+      const sourceLabel = source || (group === missingGoods ? missingGoods : blankSource);
+      add(view==='groups' ? [group] : [sourceLabel,group,type], parts);
     }
   }
   function line(labels, parts) {
@@ -271,16 +290,17 @@ function revenueBreakdown(ctx, view, filter = {}) {
   const total = filter.group ? line(labels,filtered.flatMap((i)=>i.parts))
     : [...labels,ctx.lines,ctx.net,ctx.vat,gross(ctx.net,ctx.vat),ctx.tons];
   const scope = filter.group ? 'Tổng chỉ gồm phần đang xem. Thông tin phân loại sau đây áp dụng cho toàn kỳ. ' : '';
-  const supplemented = supplementedLines
-    ? formatValue(supplementedLines) + ' dòng đã được bổ sung quy cách trong kỳ. ' : '';
+  const supplemented = namedSupplementedLines
+    ? formatValue(namedSupplementedLines) + ' dòng đã được bổ sung quy cách trong kỳ. ' : '';
   return table([...headers,'Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'],rows,
     'Số gốc Bravo, chưa cộng điều chỉnh theo khoản mục. Dấu gạch ngang chỉ số liệu chưa có. '
     + 'Mỗi dòng chỉ tính một lần. Tấn dịch vụ có thể lặp giữa các công đoạn. '+scope+supplemented+cargoNote(ctx),total);
 }
 
-function cargoNote({stats, audit, missing, missingLines}) {
+function cargoNote({stats, goodsPaths, missingByMonth, missing, missingLines}) {
   const reviews = stats.map((s) => s.cargoReview).filter(Boolean);
-  if (!reviews.length) {
+  const confirmed = goodsPaths?.confirmedBlank ?? [];
+  if (!reviews.length && !confirmed.length) {
     return 'Số gốc theo danh mục Bravo.' + (missingLines
       ? ' ' + formatValue(missingLines) + ' dòng chưa gắn mặt hàng, tổng trước VAT ' + formatValue(missing) + ' đồng.' : '');
   }
@@ -297,9 +317,10 @@ function cargoNote({stats, audit, missing, missingLines}) {
   describe(reviews.map((r) => r.alias), 'nhận diện theo mã ngoài danh mục');
   describe(reviews.map((r) => r.inferred), 'suy ra từ mô tả hoặc mã dịch vụ');
   describe(reviews.map((r) => r.service), 'dịch vụ không gắn mặt hàng như phí cầu bến, buộc cởi dây hoặc thuê văn phòng');
-  describe(audit.map((a) => a.goods['']).filter(Boolean), 'chưa xác định mặt hàng');
+  describe(confirmed, 'được nhân viên phân loại khi Bravo trống tên mặt hàng');
+  describe(missingByMonth.filter(Boolean), 'chưa xác định mặt hàng');
   if (!notes.length) return 'Số gốc theo danh mục Bravo.';
-  if (reviews.length < stats.length) {
+  if (reviews.length && reviews.length < stats.length) {
     notes.unshift('Chỉ có chi tiết cách phân loại cho ' + reviews.length + '/' + stats.length
       + ' tháng. Số dòng chưa xác định tính cho cả kỳ.');
   }
@@ -310,17 +331,17 @@ function cargoNote({stats, audit, missing, missingLines}) {
 
 function goodsTable(ctx) {
   const {audit, lines, net, vat, tons} = ctx;
+  const unnamed = ctx.goodsPaths?.missingSupplementedLines ? blankSource : missingGoods;
   const rows = groupGoods(audit).map(([key, grouped]) => {
     const n = pull(grouped, 'net'), v = pull(grouped, 'vat');
-    return [key || 'Chưa xác định mặt hàng', pull(grouped, 'lines'), n, v, gross(n, v), known(grouped,(g) => g.tonQty)];
+    return [key || unnamed, pull(grouped, 'lines'), n, v, gross(n, v), known(grouped,(g) => g.tonQty)];
   }).sort(byValue(2));
   return table(['Mặt hàng và dịch vụ Bravo','Dòng','Trước VAT','VAT','Sau VAT','Tấn dịch vụ'], rows,
     cargoNote(ctx) + ' Tấn dịch vụ có thể lặp qua nhiều dịch vụ của một lô hàng.',
     ['Tổng cộng', lines, net, vat, gross(net, vat), tons]);
 }
 
-function cargoIssues({months, mode, audit, missing, missingLines}) {
-  const groups = audit.map((item) => item.goods['']);
+function cargoIssues({months, mode, missingByMonth: groups, missing, missingLines}) {
   const values = groups.filter((g) => g?.lines);
   const rows = months.flatMap((m, index) => {
     const g = groups[index];
@@ -339,7 +360,8 @@ function cargoMethods(ctx) {
     ['Khớp mã ngoài danh mục', review.map((r) => r.alias)],
     ['Suy ra từ diễn giải hoặc mã dịch vụ', review.map((r) => r.inferred)],
     ['Dịch vụ không gắn mặt hàng', review.map((r) => r.service)],
-    ['Chưa xác định mặt hàng', ctx.audit.map((a) => a.goods['']).filter(Boolean)],
+    ['Nhân viên phân loại dòng trống tên trên Bravo', ctx.goodsPaths?.confirmedBlank ?? []],
+    [missingGoods, ctx.missingByMonth.filter(Boolean)],
   ];
   const rows = breakdown.filter(([, parts]) => parts.length).map(([name, parts]) => {
     const net = pull(parts, 'net'), vat = pull(parts, 'vat');
@@ -385,9 +407,13 @@ function statusTable({stats, months}) {
     rows, note, line('Tổng cộng', [...groups.values()].flat()));
 }
 
-const tonNote = 'Tấn dịch vụ có thể lặp trên một lô hàng. Không dùng tổng này làm sản lượng thông qua.';
+function tonNote(goodsPaths) {
+  const source = goodsPaths?.missingSupplementedLines
+    ? 'Bảng tấn giữ nguyên phân loại gốc của Bravo. Xem phần nhân viên đã bổ sung ở doanh thu mặt hàng. ' : '';
+  return source + 'Tấn dịch vụ có thể lặp trên một lô hàng. Không dùng tổng này làm sản lượng thông qua.';
+}
 
-function invoiceTons({audit, months}, monthly) {
+function invoiceTons({audit, months, goodsPaths}, monthly) {
   const groups = groupGoods(audit);
   const all = groups.flatMap(([, entries]) => entries);
   const columns = all.some((g) => g.tonBreakdown) ? [
@@ -406,7 +432,7 @@ function invoiceTons({audit, months}, monthly) {
   const rows = monthly ? months.map((m,i) => line(monthLabel(m.month), Object.values(audit[i].goods)))
     : groups.filter(([, entries]) => entries.some((g) => g.tonQty != null || g.tonBreakdown?.unknownQty))
       .map(([name, entries]) => line(name || 'Chưa xác định mặt hàng', entries)).sort(byValue(1));
-  const notes = [tonNote];
+  const notes = [tonNote(goodsPaths)];
   if (columns.length) {
     notes.push('Nhóm 002 cần xác minh có một dòng bốc xếp qua cầu phù hợp cho cùng chứng từ và mặt hàng. Chưa tách được khi có nhiều dòng phù hợp hoặc chưa rõ xí nghiệp.',
       'Cột “Thiếu mặt hàng” đã loại các dòng thuộc cột điều chỉnh. Dòng thiếu số lượng được đếm riêng, không quy đổi thành tấn.');
@@ -416,7 +442,7 @@ function invoiceTons({audit, months}, monthly) {
     notes.join(' '), rows.length ? line('Tổng cộng', all) : null);
 }
 
-function unitTons({audit}) {
+function unitTons({audit, goodsPaths}) {
   const groups = groupGoods(audit);
   const columns = Object.keys(sites);
   function line(name, entries) {
@@ -428,7 +454,7 @@ function unitTons({audit}) {
   const rows = groups.filter(([, entries]) => entries.some((g) => g.tonQty != null || g.tonBreakdown?.unknownQty))
     .map(([name, entries]) => line(name || 'Chưa xác định mặt hàng', entries)).sort(byValue(5));
   return table(['Mặt hàng Bravo', ...columns.map((k) => sites[k]+' (tấn)'), 'Tấn dịch vụ'], rows,
-    tonNote + ' Dấu gạch ngang biểu thị chưa có số lượng xác định. Cửa Lò bao gồm Bến số 5.',
+    tonNote(goodsPaths) + ' Dấu gạch ngang biểu thị chưa có số lượng xác định. Cửa Lò bao gồm Bến số 5.',
     rows.length ? line('Tổng cộng', groups.flatMap(([, entries]) => entries)) : null);
 }
 

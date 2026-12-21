@@ -8,7 +8,7 @@ import time
 
 if __package__:
     from .business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
-    from .business_specs import build_index
+    from .business_specs import build_index, confirmation_ready
     from .business_files import RefreshError, report_lock, save
     from .bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from .bravo.reconcile import reconcile
@@ -16,7 +16,7 @@ if __package__:
     from .control_store import ControlError
 else:
     from business_data import TIME_FORMAT, load_report, parse_report, report_digest, report_path
-    from business_specs import build_index
+    from business_specs import build_index, confirmation_ready
     from business_files import RefreshError, report_lock, save
     from bravo.model import ACCOUNTS, CATEGORIES, pending_months
     from bravo.reconcile import reconcile
@@ -174,7 +174,7 @@ def refresh_if_due(base):
             raise ValueError("Cấu hình cập nhật không đúng.")
         if base and base["year"] > now.year:
             return base, "failed"
-        if base and base["year"] == now.year and _current_format(base) and "spec_index" in base:
+        if base and base["year"] == now.year and _current_format(base) and confirmation_ready(base):
             last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
             if last <= now < last + timedelta(minutes=interval):
                 return base, "current"

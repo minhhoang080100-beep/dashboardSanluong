@@ -528,7 +528,7 @@ function BusinessSpecPermission({ form, setForm, busy }) {
       <span>Bổ sung quy cách mặt hàng</span>
     </label></div>
     <p id={helpId}>{automatic ? 'Quản trị viên có đủ hai xí nghiệp đã có quyền này.'
-      : eligible ? 'Cho phép xem báo cáo Kinh doanh và bổ sung quy cách từng dòng hóa đơn.'
+      : eligible ? 'Cho phép xem báo cáo Kinh doanh, bổ sung quy cách và xác nhận mặt hàng cho từng dòng thiếu tên trên Bravo.'
         : 'Cần chọn cả Cửa Lò và Bến Thủy để cấp quyền này.'}</p>
   </fieldset>;
 }

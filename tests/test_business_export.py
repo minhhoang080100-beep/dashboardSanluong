@@ -202,6 +202,62 @@ def test_goods_splits_replace_one_source_per_mode_and_month(report):
         assert [row[0] for row in sheet.values if row[2] == "KALY"] == ["Chờ xác nhận"]
 
 
+def test_blank_source_confirmations_keep_the_source_audit_and_only_count_the_remainder_once(report):
+    missing = "Chưa xác định mặt hàng"
+    blank = "Trống tên trên Bravo"
+    first, second = report["months"]
+    first["posted"] = stats({"002": {"cl": [30, 2]}}, {
+        "": goods(0, {"cl": 0}, net=30, vat=2, lines=2),
+    })
+    first["issued"] = stats({"002": {"cl": [40, 3]}}, {"": goods(0, {"cl": 0}, net=40, vat=3)})
+    second["posted"] = stats({"002": {"bt": [150, 12]}}, {
+        "": goods(None, {}, net=50, vat=4),
+        "Đá": goods(1.25, {"bt": 1.25}, net=100, vat=8),
+    })
+    original = workbook(report)
+    stone = dict(group="Hàng rời", type="Đá trắng", lines=1, net=40, vat=3, tonQty=0)
+    first["posted"]["goods_splits"] = {"": [stone, dict(group=missing, type=missing, lines=1,
+                                                       net=-10, vat=-1, tonQty=None)]}
+    first["issued"]["goods_splits"] = {"": [stone]}
+    second["posted"]["goods_splits"] = {"Đá": [dict(stone, net=100, vat=8, tonQty=1.25)]}
+    before = deepcopy(report)
+    book = workbook(report)
+    assert report == before
+    for source in book.worksheets[:-1]:
+        assert list(source.values) == list(original[source.title].values)
+    sheet = book["DT mặt hàng"]
+    assert "phân loại 1 dòng trống tên" in sheet["A4"].value
+    assert "bổ sung quy cách cho 1 dòng" in sheet["A4"].value
+    assert tuple(sheet.values)[5][3:] == (4, 180, 14, 194, 1.25)
+    details = [row for row in sheet.values if row[2] in (blank, missing, "Đá")]
+    assert details == [
+        ("Hàng rời", "Đá trắng", blank, 1, 40, 3, 43, 0),
+        ("Hàng rời", "Đá trắng", "Đá", 1, 100, 8, 108, 1.25),
+        (missing, missing, missing, 2, 40, 3, 43, None),
+    ]
+    posted = workbook(report, month=1)["DT mặt hàng"]
+    assert next(row[3:] for row in posted.values if row[2] == missing) == (1, -10, -1, -11, None)
+    issued = workbook(report, mode="issued", month=1)["DT mặt hàng"]
+    assert all(row[0] != missing for row in issued.values)
+    assert next(row[3:] for row in issued.values if row[2] == blank) == (1, 40, 3, 43, 0)
+    assert "bổ sung quy cách" not in issued["A4"].value
+
+
+def test_blank_source_split_exports_only_the_requested_quarter(report):
+    report["asOf"] = "16:10 ngày 18/04/2028"
+    april = stats({"002": {"bt": [500, 40]}}, {"": goods(2.5, {"bt": 2.5}, net=500, vat=40)})
+    report["months"].extend([dict(month=3, posted=stats({}, {}), issued=stats({}, {})),
+                             dict(month=4, posted=april, issued=deepcopy(april))])
+    april["goods_splits"] = {"": [dict(group="Hàng rời", type="Than", lines=1, net=500, vat=40, tonQty=2.5)]}
+    for mode, quarter, confirmed in [("posted", 1, False), ("posted", 2, True), ("issued", 2, False)]:
+        sheet = load_workbook(BytesIO(export_report(report, mode, 0, quarter=quarter)))["DT mặt hàng"]
+        assert ("phân loại 1 dòng trống tên" in sheet["A4"].value) == confirmed
+        if quarter == 2:
+            assert tuple(sheet.values)[5][3:] == (1, 500, 40, 540, 2.5)
+            detail = next(row for row in sheet.values if row[3] == 1 and row[2])
+            assert detail[2] == ("Trống tên trên Bravo" if confirmed else "Chưa xác định mặt hàng")
+
+
 def _alerts(sheet):
     return [c.value for c in sheet["A"] if c.fill.fgColor.rgb.endswith("FFF2D8")]
 

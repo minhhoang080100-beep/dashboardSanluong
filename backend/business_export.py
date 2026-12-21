@@ -21,6 +21,7 @@ else:
 
 
 MODES = {"posted": "Chứng từ đã hạch toán", "issued": "Hóa đơn đã phát hành"}
+BLANK_SOURCE = "Trống tên trên Bravo"
 UNITS = ("vp", "cl", "other", "bt")
 NUMBER = "#,##0.000"
 RULE = Side(style="thin", color="AEC0C9")
@@ -331,9 +332,16 @@ def _goods_sheet(book, report, mode, month, periods, quarter=None):
            "Số liệu gốc chưa gồm điều chỉnh trên dashboard.", span=6, style="note", align="left")
     _write(sheet, 3, 7, "Số tiền tính bằng đồng", span=2, style="note", align="right")
     note = "Ô trống là chưa có dữ liệu. Mở dấu + để xem chi tiết. Chỉ cộng một cấp để tránh tính trùng."
-    if any(period.get("goods_splits") for period in periods):
-        note += " Đã tính phần bổ sung quy cách theo từng dòng hóa đơn. Một tên Bravo có thể thuộc nhiều nhóm."
-        sheet.row_dimensions[4].height = 40
+    splits = [period.get("goods_splits", {}) for period in periods]
+    named = sum(part["lines"] for split in splits for source, parts in split.items() if source
+                for part in parts if part["group"] in PRIMARY_GROUPS)
+    confirmed = sum(part["lines"] for split in splits for part in split.get("", ()) if part["group"] != MISSING)
+    if named:
+        note += f" Đã bổ sung quy cách cho {named} dòng. Một tên Bravo có thể thuộc nhiều nhóm."
+    if confirmed:
+        note += (f" Nhân viên đã phân loại {confirmed} dòng trống tên trên Bravo. "
+                 "Các trang SL giữ nguyên phân loại gốc.")
+    sheet.row_dimensions[4].height = 20 * len(wrap(note, width=115))
     _write(sheet, 4, 1, note, span=8, style="note", align="left")
     for col, label in enumerate(("Nhóm hàng", "Loại hàng", "Tên trên Bravo", "Số dòng", "Trước VAT",
                                  "VAT", "Sau VAT", "Tấn dịch vụ"), 1):
@@ -349,7 +357,8 @@ def _goods_sheet(book, report, mode, month, periods, quarter=None):
             _sales_row(sheet, row, (None, kind, None), subtotals[kind], 1)
             row += 1
             for source, amounts in names.items():
-                _sales_row(sheet, row, (group, kind, source or MISSING), amounts, 2)
+                label = source or (MISSING if group == MISSING else BLANK_SOURCE)
+                _sales_row(sheet, row, (group, kind, label), amounts, 2)
                 row += 1
     _write(sheet, row, 1, "Chỉ cộng số tấn dịch vụ đã ghi nhận. Một lô hàng có thể phát sinh nhiều dịch vụ. "
            "Không dùng tổng này làm sản lượng thông qua.", span=8, style="note", align="left")
@@ -385,7 +394,7 @@ def export_report(report, mode, month, *, quarter=None) -> bytes:
         if row["month"] >= first:
             _revenue_sheet(book, report, mode, row["month"], periods)
             _quantity_sheet(book, report, mode, row["month"], periods)
-    _goods_sheet(book, report, mode, month, periods[first-1:], quarter)
+    _goods_sheet(book, report, mode, month, [row[mode] for row in selected if row["month"] >= first], quarter)
     output = BytesIO()
     book.save(output)
     return output.getvalue()

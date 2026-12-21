@@ -1,6 +1,8 @@
 """Conservative matching for Bravo sales. Never use amounts or free text as labels."""
 from collections import Counter, namedtuple
 from itertools import groupby
+import hashlib
+import json
 import re
 
 from .invoice_rules import CATALOGUE_KEYS, invoice_label
@@ -12,7 +14,8 @@ SERVICE_GROUP = "Dịch vụ không gắn mặt hàng"
 _FIELDS = ("doc copies booked invoice_status gross_weight invoice_number matching_reference "
            "gross subtotal vat line account category amount tax service service_name canteen uom qty").split()
 SalesLine = namedtuple("SalesLine", _FIELDS + ["commodity", "cargo_name", "cargo_source", "cargo_issue",
-                                               "document_match", "spec_document"], defaults=(None, False, None))
+                                               "document_match", "spec_document", "review_evidence"],
+                       defaults=(None, False, None, None))
 
 # Require the current target ID, code and name to agree before using an alternative source.
 TARGETS = {
@@ -307,7 +310,14 @@ def classify(rows, catalogue, *, matched_docs=(), spec_documents=None):
                 elif label and hints - {label}:
                     conflict = True
             issue = _issue(row, detail, header, blocked, conflict) if choice is None else None
+            # An edited description or unrecognized item ID invalidates a manual
+            # confirmation. Neither description is retained by the report.
+            evidence = None
+            if not choice:
+                evidence = hashlib.sha256(json.dumps([
+                    row.group_id, row.group_code, row.group_name, row.header_description, row.detail_description,
+                ], ensure_ascii=False, default=str).encode()).hexdigest()
             output.append(SalesLine(*(getattr(row, key) for key in _FIELDS),
                                     *(choice or (None, "", None)), issue, row.doc in matched_docs,
-                                    spec_documents.get(row.doc) if spec_documents else None))
+                                    spec_documents.get(row.doc) if spec_documents else None, evidence))
     return output
