@@ -6,6 +6,9 @@ export const MANAGEMENT_TERMINALS = { cua_lo: 'Cửa Lò', ben_thuy: 'Bến Th�
 export const PLAN_TERMINALS = { all: 'Toàn công ty', ...MANAGEMENT_TERMINALS };
 export const PLAN_PERIOD_LABELS = { week: 'Theo tuần', month: 'Theo tháng', quarter: 'Theo quý', year: 'Theo năm', custom: 'Khoảng ngày tùy chọn', voyage: 'Theo chuyến tàu' };
 export const MANAGEMENT_ROLES = { viewer: 'Xem báo cáo', manager: 'Quản lý', admin: 'Quản trị' };
+export const ALERT_ROLES = {
+  none: 'Chỉ xem', operations: 'Khai thác', business: 'Kinh doanh', leadership: 'Ban lãnh đạo',
+};
 export const ISSUE_LABELS = { missing_weight: 'Thiếu trọng lượng', unknown_unit: 'Chưa xác định đơn vị', negative: 'Giá trị âm' };
 export const ISSUE_STATUS_LABELS = { open: 'Đang xử lý', resolved: 'Đã xử lý', ignored: 'Không xử lý' };
 export const PLAN_STATUS_LABELS = { draft: 'Bản nháp', approved: 'Đã duyệt', superseded: 'Đã thay thế', cancelled: 'Đã hủy' };
@@ -192,6 +195,22 @@ export function canGrantBusinessSpec(form) {
     && userTerminals(form).length === Object.keys(MANAGEMENT_TERMINALS).length;
 }
 
+export function availableAlertRoles(form) {
+  if (!['viewer', 'manager'].includes(form.role)) return ['none'];
+  const count = userTerminals(form).length;
+  if (count === 1) return ['none', 'operations'];
+  if (count === 2) return ['none', 'business', 'leadership'];
+  return ['none'];
+}
+
+export function updateUserScope(form, changes) {
+  const next = { ...form, ...changes };
+  if (form.alert_role !== undefined && !availableAlertRoles(next).includes(form.alert_role)) {
+    next.alert_role = 'none';
+  }
+  return next;
+}
+
 export function buildUserPayload(form) {
   const username = String(form.username || '').trim().toLowerCase();
   const displayName = String(form.display_name || '').trim();
@@ -203,7 +222,11 @@ export function buildUserPayload(form) {
   if (!terminals.length) throw new Error('Chọn ít nhất một xí nghiệp.');
   if (form.plan_permissions !== undefined && (!Array.isArray(form.plan_permissions) || form.plan_permissions.some((permission) => !['create', 'approve'].includes(permission)))) throw new Error('Quyền kế hoạch không hợp lệ.');
   if (form.business_spec_editor !== undefined && typeof form.business_spec_editor !== 'boolean') throw new Error('Quyền bổ sung quy cách không hợp lệ.');
+  if (form.alert_role !== undefined && !availableAlertRoles(form).includes(form.alert_role)) {
+    throw new Error('Vai trò cảnh báo không phù hợp với quyền tài khoản hoặc phạm vi xí nghiệp.');
+  }
   return { username, display_name: displayName, role: form.role, terminals,
+    ...(form.alert_role !== undefined ? { alert_role: form.alert_role } : {}),
     ...(form.business_spec_editor !== undefined ? { business_spec_editor: canGrantBusinessSpec(form) && form.business_spec_editor } : {}),
     ...(form.plan_permissions !== undefined ? { plan_permissions: form.role === 'viewer' ? [] : [...new Set(form.plan_permissions)] } : {}) };
 }

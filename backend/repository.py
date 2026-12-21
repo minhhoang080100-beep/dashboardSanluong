@@ -726,6 +726,16 @@ class DashboardRepository:
                     selected.append({**row, **evidence})
         return selected
 
+    def read_plan_report(self, start_date, end_date, terminal, *, production_scope):
+        """Use the same berth selection and aggregation, without prior-period facts or drill-downs."""
+        start, end = date_range(start_date, end_date, terminal)
+        query, params = self._report_query(start, end + timedelta(days=1), terminal, production_scope=production_scope)
+        fetched = self._scope_report_rows(self._execute_query(query, params), production_scope)
+        report = self._dashboard_from_rows(fetched, start, end, terminal, production_scope=production_scope,
+                                           comparison_available=False)
+        report["meta"]["source_read_at"] = datetime.now(timezone.utc).isoformat()
+        return {key: report[key] for key in ("meta", "overview", "daily_history")}
+
     def read_report(self, start_date=None, end_date=None, terminal="all", *, production_scope="nghe_tinh", comparison="previous_period"):
         """Read current/prior facts once; preserve unassigned throughput rows."""
         start, end = date_range(start_date, end_date, terminal)

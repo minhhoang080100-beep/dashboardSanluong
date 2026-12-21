@@ -201,7 +201,7 @@ function customerFilter(row) {
   return { customer_id: row.drilldown_customer_id || row.customer_id || 'unassigned', customer_terminal: row.terminal_id };
 }
 
-function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanBusyChange, compactLayout = false, reportPanel, searchRef, onBusiness }) {
+function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanBusyChange, compactLayout = false, reportPanel, searchRef, onBusiness, alertOverview }) {
   const isReportView = activeView === 'reports';
   const compact = compactLayout && isReportView;
   const home = compact && anchor === '#overview';
@@ -615,7 +615,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     {isReportView && data && <>
       {data.meta.status === 'empty' && <div className="notice empty-notice" role="status"><Info size={19} aria-hidden="true" /><div><strong>Không có phát sinh trong kỳ đã chọn</strong><p>Hệ thống đã truy vấn thành công. Hãy chọn kỳ khác để xem dữ liệu sản xuất.</p></div></div>}
     </>}
-    {home && <ExecutiveOverview user={user} data={data} filters={filters} today={todayInVietnam(new Date(clock))}
+    {home && <ExecutiveOverview user={user} data={data} filters={filters} today={todayInVietnam(new Date(clock))} alertOverview={alertOverview}
       revision={reportRequest.revision} onBusiness={onBusiness} onReview={requestReview} metrics={metrics} receipts={receipts}
       history={history} terminals={terminals} progress={progress} />}
     {isReportView && data && !home && <>

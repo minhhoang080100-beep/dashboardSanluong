@@ -143,6 +143,22 @@ def _spec_grant(role, terminals, value, *, explicit=True):
     return eligible and value
 
 
+def _alert_grant(role, terminals, value, *, explicit=True):
+    """Receiving alerts does not grant plan, revenue or administration access."""
+    if value == "none":
+        return "none"
+    scope = set(terminals)
+    if role in ("viewer", "manager"):
+        if value == "operations" and len(scope) == 1 and scope <= TERMINALS:
+            return value
+        if value in ("business", "leadership") and scope == TERMINALS:
+            return value
+    if explicit:
+        raise ControlError(422, "INVALID_ALERT_ROLE",
+                           "Vai trò cảnh báo không phù hợp với quyền tài khoản hoặc phạm vi xí nghiệp.")
+    return "none"
+
+
 def plan_permissions(role, value=None):
     if value is None:
         return ['approve', 'create'] if role in {'admin', 'manager'} else []
@@ -434,6 +450,37 @@ class ControlStore:
                     BEGIN SELECT RAISE(ABORT, 'Decision history is append only'); END;
                 CREATE TRIGGER IF NOT EXISTS business_decisions_no_delete BEFORE DELETE ON business_decisions
                     BEGIN SELECT RAISE(ABORT, 'Decision history is append only'); END;
+                CREATE TABLE IF NOT EXISTS alert_settings (
+                    id INTEGER PRIMARY KEY CHECK(id=1), warning INTEGER NOT NULL DEFAULT 95,
+                    critical INTEGER NOT NULL DEFAULT 85, response_hours INTEGER NOT NULL DEFAULT 24,
+                    revision INTEGER NOT NULL DEFAULT 1, checked_at REAL, as_of TEXT,
+                    lease TEXT, lease_until REAL, last_attempt REAL, signature TEXT, failed INTEGER DEFAULT 0
+                );
+                INSERT OR IGNORE INTO alert_settings(id) VALUES(1);
+                CREATE TABLE IF NOT EXISTS plan_alerts (
+                    id INTEGER PRIMARY KEY, terminal TEXT NOT NULL, period_type TEXT NOT NULL,
+                    period_key TEXT NOT NULL, plan_ids TEXT NOT NULL, as_of TEXT NOT NULL,
+                    assessment TEXT NOT NULL, status TEXT NOT NULL, opened REAL,
+                    escalation INTEGER NOT NULL DEFAULT 0, escalation_reason TEXT,
+                    response_due REAL, remedy_due TEXT, notice INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 1, current INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS active_alert_period
+                    ON plan_alerts(terminal,period_type,period_key) WHERE current=1;
+                CREATE TABLE IF NOT EXISTS alert_events (
+                    id INTEGER PRIMARY KEY, alert_id INTEGER REFERENCES plan_alerts(id),
+                    action TEXT NOT NULL, at REAL NOT NULL, actor INTEGER REFERENCES users(id),
+                    by_name TEXT, details TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS alert_history ON alert_events(alert_id,id);
+                CREATE TRIGGER IF NOT EXISTS alert_events_no_update BEFORE UPDATE ON alert_events
+                    BEGIN SELECT RAISE(ABORT, 'Alert history is append only'); END;
+                CREATE TRIGGER IF NOT EXISTS alert_events_no_delete BEFORE DELETE ON alert_events
+                    BEGIN SELECT RAISE(ABORT, 'Alert history is append only'); END;
+                CREATE TABLE IF NOT EXISTS alert_reads (
+                    alert_id INTEGER NOT NULL REFERENCES plan_alerts(id), user_id INTEGER NOT NULL REFERENCES users(id),
+                    notice INTEGER NOT NULL, PRIMARY KEY(alert_id,user_id)
+                );
             """)
             # Additive, idempotent migration: never rewrite approved rows.
             # Serialize schema inspection/additions across concurrent workers.
@@ -445,6 +492,9 @@ class ControlStore:
             if 'business_spec_editor' not in user_columns:
                 db.execute('ALTER TABLE users ADD COLUMN business_spec_editor INTEGER NOT NULL DEFAULT 0 '
                            'CHECK(business_spec_editor IN (0,1))')
+            if 'alert_role' not in user_columns:
+                db.execute("ALTER TABLE users ADD COLUMN alert_role TEXT NOT NULL DEFAULT 'none' "
+                           "CHECK(alert_role IN ('none','operations','business','leadership'))")
             existing_columns = {row['name'] for row in db.execute('PRAGMA table_info(plans)')}
             for name, declaration in {'revision': 'INTEGER NOT NULL DEFAULT 1', 'updated_by': 'INTEGER REFERENCES users(id)',
                                       'updated_at': 'REAL', 'cancelled_by': 'INTEGER REFERENCES users(id)', 'cancelled_at': 'REAL',
@@ -506,6 +556,7 @@ class ControlStore:
         terminals = json.loads(row["terminals"])
         return {"id": row["id"], "username": row["username"], "display_name": row["display_name"],
                 "role": row["role"], "terminals": terminals,
+                "alert_role": _alert_grant(row["role"], terminals, row["alert_role"], explicit=False),
                 "business_spec_editor": _spec_grant(row["role"], terminals, row["business_spec_editor"] == 1, explicit=False),
                 "plan_permissions": plan_permissions(row['role'], json.loads(row['plan_permissions']) if row['plan_permissions'] is not None else None),
                 "is_active": bool(row["is_active"]), "must_change_password": bool(row["must_change_password"])}
@@ -546,20 +597,23 @@ class ControlStore:
             user = self._insert_user(db, *values, encoded)
         return {"user": user, "temporary_password": temporary}
 
-    def _insert_user(self, db, username, display_name, role, terminals, encoded, permissions=None, business_spec_editor=False):
+    def _insert_user(self, db, username, display_name, role, terminals, encoded, permissions=None,
+                     business_spec_editor=False, alert_role="none"):
         now = self.clock()
         editor = _spec_grant(role, terminals, business_spec_editor)
+        alerts = _alert_grant(role, terminals, alert_role)
         try:
             cursor = db.execute("""INSERT INTO users(username,display_name,role,terminals,password_hash,
-                                   created_at,updated_at,plan_permissions,business_spec_editor) VALUES(?,?,?,?,?,?,?,?,?)""",
+                                   created_at,updated_at,plan_permissions,business_spec_editor,alert_role)
+                                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                                 (username, display_name, role, _json(terminals), encoded, now, now,
-                                 _json(plan_permissions(role, permissions)), editor))
+                                 _json(plan_permissions(role, permissions)), editor, alerts))
         except sqlite3.IntegrityError:
             raise ControlError(409, "USERNAME_EXISTS", "Tên đăng nhập đã tồn tại.") from None
         return self._public(db.execute("SELECT * FROM users WHERE id=?", (cursor.lastrowid,)).fetchone())
 
     def create_user(self, actor, *, username, display_name, role, terminals, password=None, plan_permissions=None,
-                    business_spec_editor=False):
+                    business_spec_editor=False, alert_role="none"):
         require_admin(actor)
         values = self._user_values(username, display_name, role, terminals)
         temporary = password if password is not None else secrets.token_urlsafe(24)
@@ -568,7 +622,7 @@ class ControlStore:
             actor = self._actor(db, actor, admin=True)
             if not set(values[3]) <= set(actor["terminals"]):
                 raise ControlError(403, "TERMINAL_FORBIDDEN", "Không được cấp phạm vi cảng ngoài quyền của mình.")
-            user = self._insert_user(db, *values, encoded, plan_permissions, business_spec_editor)
+            user = self._insert_user(db, *values, encoded, plan_permissions, business_spec_editor, alert_role)
             self._admin_event(db, actor, 'user_created', None, user)
         return {"user": user, "temporary_password": temporary}
 
@@ -579,7 +633,7 @@ class ControlStore:
 
     def update_user(self, actor, user_id, **changes):
         if not changes or not set(changes) <= {"display_name", "role", "terminals", "is_active", "plan_permissions",
-                                              "business_spec_editor"}:
+                                              "business_spec_editor", "alert_role"}:
             raise ControlError(422, "INVALID_USER_UPDATE", "Thông tin cập nhật không hợp lệ.")
         if 'plan_permissions' in changes and changes['plan_permissions'] is None:
             raise ControlError(422, 'INVALID_PLAN_PERMISSIONS', 'Quyền kế hoạch phải là danh sách, có thể để rỗng.')
@@ -595,6 +649,7 @@ class ControlStore:
             _, name, role, terminals = self._user_values(old["username"], new["display_name"], new["role"], new["terminals"])
             permissions = plan_permissions(role, changes.get('plan_permissions', [] if role == 'viewer' else old_user['plan_permissions']))
             editor = _spec_grant(role, terminals, new["business_spec_editor"], explicit="business_spec_editor" in changes)
+            alerts = _alert_grant(role, terminals, new["alert_role"], explicit="alert_role" in changes)
             if not set(terminals) <= set(actor["terminals"]):
                 raise ControlError(403, "TERMINAL_FORBIDDEN", "Không được cấp phạm vi cảng ngoài quyền của mình.")
             if old["role"] == "admin" and old["is_active"] and (role != "admin" or not new["is_active"]):
@@ -610,9 +665,11 @@ class ControlStore:
                 if not removed_scope <= remaining_scope:
                     raise ControlError(409, "LAST_TERMINAL_ADMIN", "Mỗi cảng phải còn ít nhất một quản trị viên đang hoạt động có quyền quản lý cảng đó.")
             db.execute("""UPDATE users SET display_name=?,role=?,terminals=?,is_active=?,updated_at=?,
-                          plan_permissions=?,business_spec_editor=? WHERE id=?""",
-                       (name, role, _json(terminals), int(bool(new["is_active"])), self.clock(), _json(permissions), editor, user_id))
-            if any(key in changes for key in ("role", "terminals", "is_active", "plan_permissions", "business_spec_editor")):
+                          plan_permissions=?,business_spec_editor=?,alert_role=? WHERE id=?""",
+                       (name, role, _json(terminals), int(bool(new["is_active"])), self.clock(), _json(permissions),
+                        editor, alerts, user_id))
+            if any(key in changes for key in ("role", "terminals", "is_active", "plan_permissions",
+                                               "business_spec_editor", "alert_role")):
                 db.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (self.clock(), user_id))
             updated = self._public(db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
             self._admin_event(db, actor, 'user_updated', old_user, updated)
@@ -640,7 +697,7 @@ class ControlStore:
         # Only public, allowlisted account properties are recorded. Never copy
         # input bodies, generated passwords, password hashes or bearer tokens.
         fields = {'id', 'username', 'display_name', 'role', 'terminals', 'plan_permissions', 'business_spec_editor',
-                  'is_active', 'must_change_password'}
+                  'alert_role', 'is_active', 'must_change_password'}
         cleaned = lambda value: {key: value[key] for key in fields if key in value}
         before, after = cleaned(before) if before else None, cleaned(after)
         scope = sorted(set((before or {}).get('terminals', [])) | set(after['terminals']))

@@ -376,6 +376,11 @@ class ReportingService:
                 self._flights.pop(key, None)
                 flight.done.set()
 
+    def get_plan_report(self, *, start_date, end_date, terminal, production_scope):
+        # Scheduled checks must not replace interactive report snapshots.
+        return self._measure("source_read", lambda: self.repo.read_plan_report(
+            start_date, end_date, terminal, production_scope=production_scope))
+
     def get_report(self, start_date=None, end_date=None, terminal="all", refresh=False, production_scope="nghe_tinh", comparison="previous_period"):
         return self._measure("get_report", lambda: self._get_report(start_date, end_date, terminal, refresh, production_scope, comparison))
 

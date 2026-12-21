@@ -12,6 +12,7 @@ if __package__:
     from .database import DatabaseUnavailable, get_db_connection, log_database_failure
     from .repository import VoyageNotFound, dashboard_repo, date_range
     from .control_api import router as control_router, require_user
+    from .plan_alert_api import router as plan_alert_router, lifespan as alert_lifespan
     from .business_api import router as business_router
     from .control_store import require_scope, require_admin
     from .integration import router as integration_router, get_reporting, report_scope
@@ -23,6 +24,7 @@ else:
     from database import DatabaseUnavailable, get_db_connection, log_database_failure
     from repository import VoyageNotFound, dashboard_repo, date_range
     from control_api import router as control_router, require_user
+    from plan_alert_api import router as plan_alert_router, lifespan as alert_lifespan
     from business_api import router as business_router
     from control_store import require_scope, require_admin
     from integration import router as integration_router, get_reporting, report_scope
@@ -33,6 +35,7 @@ else:
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
+    lifespan=alert_lifespan,
     title="Cảng Nghệ Tĩnh - Dashboard API",
     description="Báo cáo sản xuất từ SmartTOS và SmartTOS_BenThuy; định nghĩa nghiệp vụ đang chờ đối soát.",
     version="2.0.0",
@@ -48,6 +51,7 @@ app.add_middleware(
 )
 
 app.include_router(control_router)
+app.include_router(plan_alert_router)
 app.include_router(business_router)
 app.include_router(integration_router)
 app.include_router(corporate_router)

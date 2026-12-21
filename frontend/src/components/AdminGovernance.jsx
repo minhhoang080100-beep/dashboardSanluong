@@ -2,12 +2,12 @@ import { useEffect, useId, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { apiRequest } from '../api-client.js';
 import { formatNumber, formatTimestamp } from '../dashboard-data.js';
-import { MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, userTerminals } from '../management-data.js';
+import { ALERT_ROLES, availableAlertRoles, MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, userTerminals } from '../management-data.js';
 import './AdminGovernance.css';
 
 const PERMISSION_LABELS = { create: 'Nhập và sửa kế hoạch', approve: 'Duyệt kế hoạch' };
 const ACTION_LABELS = { user_created: 'Tạo tài khoản', user_updated: 'Cập nhật tài khoản', password_reset: 'Đặt lại mật khẩu' };
-const AUDIT_FIELDS = { display_name: 'Tên hiển thị', username: 'Tên đăng nhập', role: 'Vai trò', terminals: 'Xí nghiệp', plan_permissions: 'Quyền kế hoạch', business_spec_editor: 'Bổ sung quy cách mặt hàng', is_active: 'Trạng thái', must_change_password: 'Đổi mật khẩu khi đăng nhập' };
+const AUDIT_FIELDS = { display_name: 'Tên hiển thị', username: 'Tên đăng nhập', role: 'Vai trò', terminals: 'Xí nghiệp', plan_permissions: 'Quyền kế hoạch', business_spec_editor: 'Bổ sung quy cách mặt hàng', alert_role: 'Vai trò cảnh báo', is_active: 'Trạng thái', must_change_password: 'Đổi mật khẩu khi đăng nhập' };
 const PAGE_SIZE = 25;
 const EMPTY_FILTERS = { terminal: '', userId: '', action: '' };
 
@@ -28,13 +28,43 @@ export function PlanPermissionsField({ value, onChange, role, disabled = false }
   </fieldset>;
 }
 
-function auditValue(field, value) {
+const ALERT_HELP = {
+  operations: 'Nhận thông báo từ cấp 1, tiếp nhận và giải trình cảnh báo của xí nghiệp mình.',
+  business: 'Nhận và giải trình cảnh báo toàn công ty từ cấp 1. Với từng xí nghiệp, chỉ theo dõi và nhận thông báo từ cấp 2. Quyền xem doanh thu được cấp riêng.',
+  leadership: 'Xem mọi cấp cảnh báo, nhận thông báo khi chuyển đến cấp 3. Không có quyền gửi giải trình.',
+};
+
+export function AlertRoleField({ form, onChange, disabled }) {
+  const helpId = useId();
+  const options = availableAlertRoles(form);
+  const role = form.alert_role ?? 'none';
+  const admin = form.role === 'admin';
+  const help = admin ? 'Quản trị viên nhận thông báo và xử lý mọi cấp cảnh báo trong phạm vi được cấp.'
+    : options.length === 1 ? 'Chọn một xí nghiệp cho Khai thác hoặc cả hai cho Kinh doanh và Ban lãnh đạo.'
+    : ALERT_HELP[role] || 'Xem các cấp cảnh báo trong phạm vi đã cấp. Không nhận thông báo hoặc gửi giải trình.';
+  return <fieldset className="plan-permissions-field management-wide" disabled={disabled}>
+    <legend>Cảnh báo tiến độ</legend>
+    {!admin && <label>Vai trò cảnh báo
+      <select value={role} onChange={event => onChange(event.target.value)} disabled={options.length === 1} aria-describedby={helpId}>
+        {options.map(key => <option value={key} key={key}>{ALERT_ROLES[key]}</option>)}
+      </select>
+    </label>}
+    <p id={helpId} aria-live="polite">{help}</p>
+  </fieldset>;
+}
+
+function auditValue(field, record) {
+  const value = record[field];
   if (value === undefined || value === null) return '—';
   if (field === 'role') return typeof value === 'string' && Object.hasOwn(MANAGEMENT_ROLES, value) ? MANAGEMENT_ROLES[value] : 'Không xác định';
   if (field === 'terminals') return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && Object.hasOwn(MANAGEMENT_TERMINALS, item)).map((item) => MANAGEMENT_TERMINALS[item]).join(', ') || 'Không có' : '—';
   if (field === 'plan_permissions') return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && Object.hasOwn(PERMISSION_LABELS, item)).map((item) => PERMISSION_LABELS[item]).join(', ') || 'Không có' : '—';
   if (field === 'is_active') return value === true ? 'Đang hoạt động' : value === false ? 'Đã khóa' : '—';
   if (field === 'business_spec_editor') return value === true ? 'Được cấp' : 'Không cấp';
+  if (field === 'alert_role') {
+    if (record.role === 'admin') return 'Theo quyền quản trị';
+    return typeof value === 'string' && Object.hasOwn(ALERT_ROLES, value) ? ALERT_ROLES[value] : 'Không xác định';
+  }
   if (field === 'must_change_password') return value === true ? 'Bắt buộc' : value === false ? 'Không yêu cầu' : '—';
   return typeof value === 'string' ? value : '—';
 }
@@ -50,7 +80,7 @@ function AuditEvent({ event, user }) {
     <p className="admin-audit-actor">Người thực hiện: {event.actor_id === user.id ? `${user.display_name || user.username || 'Bạn'} (bạn)` : `Tài khoản #${event.actor_id}`}</p>
     {event.action === 'password_reset' && <p className="admin-audit-note">Đã cấp mật khẩu tạm và thu hồi các phiên đăng nhập.</p>}
     {fields.length > 0 && <details className="admin-audit-changes"><summary>{event.before ? 'Xem thay đổi' : 'Thông tin đã tạo'}</summary>
-      <dl>{fields.map((field) => <div key={field}><dt>{AUDIT_FIELDS[field]}</dt><dd><span><small>Trước</small>{auditValue(field, before[field])}</span><span><small>Sau</small>{auditValue(field, after[field])}</span></dd></div>)}</dl>
+      <dl>{fields.map((field) => <div key={field}><dt>{AUDIT_FIELDS[field]}</dt><dd><span><small>Trước</small>{auditValue(field, before)}</span><span><small>Sau</small>{auditValue(field, after)}</span></dd></div>)}</dl>
     </details>}
   </li>;
 }

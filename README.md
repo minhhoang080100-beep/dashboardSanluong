@@ -14,6 +14,8 @@ Khi máy local không kết nối được SQL Server, có thể chạy riêng f
 
 ## Tài liệu
 
+- [Cảnh báo tiến độ kế hoạch, phân quyền và hướng dẫn phản hồi](docs/canh-bao-ke-hoach.md)
+
 - [Kế hoạch nâng cấp theo giai đoạn](docs/UPGRADE_PLAN.vi.md)
 - [Hướng dẫn frontend](frontend/README.md)
 - [Triển khai Railway/Vercel và sao lưu](docs/DEPLOYMENT.vi.md)

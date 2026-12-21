@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir --upgrade pip==26.2.1 \
 
 # Keep diagnostics, snapshots, and business data out of the runtime image.
 COPY config.py database.py berth_scope.py report_comparison.py report_quality.py repository.py reporting.py snapshot_store.py state_backup.py backup_health.py control_store.py control_api.py manage_users.py workbook_io.py integration.py runtime_entrypoint.py main.py ./
+COPY plan_alert_api.py plan_alerts.py plan_alert_eval.py plan_alert_monitor.py ./
 COPY business_api.py business_data.py business_adjustments.py business_refresh.py business_files.py business_export.py business_goods.py business_specs.py ./
 COPY corporate_api ./corporate_api
 COPY bravo ./bravo

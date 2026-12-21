@@ -205,8 +205,8 @@ def main():
             state["users"].append(item)
             route.fulfill(status=201, json={"user": item, "temporary_password": "synthetic-one-time-value"})
         elif path.startswith("/users/") and method == "PATCH":
-            assert set(body) == {"display_name", "role", "terminals"}
-            assert body == {"display_name": "QUẢN LÝ BẾN THỦY KIỂM THỬ", "role": "manager", "terminals": ["ben_thuy"]}
+            assert body == {"display_name": "QUẢN LÝ BẾN THỦY KIỂM THỬ", "role": "manager",
+                            "terminals": ["ben_thuy"], "alert_role": "none"}
             item = next(item for item in state["users"] if str(item["id"]) == path.split("/")[2])
             item.update(body)
             route.fulfill(json=item)
@@ -469,6 +469,9 @@ def main():
         management.get_by_label("Tên đăng nhập", exact=True).fill("new_viewer")
         management.get_by_label("Tên người dùng", exact=True).fill("NGƯỜI DÙNG KIỂM THỬ")
         management.get_by_label("Cửa Lò", exact=True).check()
+        alerts = management.get_by_role("combobox", name="Vai trò cảnh báo", exact=True)
+        expect(alerts.locator("option[value='business']")).to_have_count(0)
+        alerts.select_option("operations")
         management.get_by_role("button", name="Tạo tài khoản", exact=True).click()
         password = management.locator(".management-password input")
         expect(password).to_have_attribute("type", "password")
@@ -480,8 +483,11 @@ def main():
         row.get_by_role("button", name="Sửa quyền", exact=True).click()
         editor = management.get_by_role("region", name="Sửa tài khoản", exact=True)
         editor.get_by_label("Tên hiển thị", exact=True).fill("QUẢN LÝ BẾN THỦY KIỂM THỬ")
-        editor.get_by_role("combobox").select_option("manager")
+        editor.get_by_role("combobox", name="Quyền tài khoản", exact=True).select_option("manager")
+        alert_role = editor.get_by_role("combobox", name="Vai trò cảnh báo", exact=True)
+        expect(alert_role).to_have_value("operations")
         editor.get_by_role("group", name="Xí nghiệp được cấp", exact=True).get_by_label("Cửa Lò", exact=True).uncheck()
+        expect(alert_role).to_have_value("none")
         patches_before = len([call for call in state["calls"] if call["method"] == "PATCH"])
         editor.get_by_role("button", name="Lưu tài khoản", exact=True).click()
         expect(editor.get_by_role("alert")).to_contain_text("Chọn ít nhất một xí nghiệp")
@@ -493,7 +499,7 @@ def main():
         expect(row.get_by_role("cell", name="Quản lý", exact=True)).to_be_visible()
         expect(row.get_by_role("cell", name="Bến Thủy", exact=True)).to_be_visible()
         assert state["users"][-1]["username"] == "new_viewer"
-        checks.append("editing an account validates nonempty scope and updates only its name, role and terminals")
+        checks.append("editing an account validates nonempty scope and clears obsolete alert responsibilities")
         row.get_by_role("button", name="Cấp mật khẩu mới", exact=True).click()
         expect(management.locator(".management-password")).to_be_visible()
         management.get_by_role("tab", name="Vận hành", exact=True).click()

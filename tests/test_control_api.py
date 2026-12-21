@@ -115,6 +115,61 @@ def test_spec_editor_is_explicit_scoped_logged_and_revocable(api, role, monkeypa
         assert not client.patch(url, headers=headers, json={"terminals": terminals}).json()["business_spec_editor"]
 
 
+@pytest.mark.parametrize(("alert_role", "terminals"), [
+    ("operations", ["ben_thuy"]),
+    ("business", ["cua_lo", "ben_thuy"]),
+    ("leadership", ["cua_lo", "ben_thuy"]),
+])
+def test_alert_grant_is_explicit_logged_and_separate_from_plan_and_revenue_rights(
+        api, monkeypatch, alert_role, terminals):
+    client, store, created = api
+    headers = login_and_change(client, created)
+    monkeypatch.delenv("DASHBOARD_BUSINESS_READER_IDS", raising=False)
+    body = {"username": "worker", "display_name": "Nhân viên", "role": "viewer",
+            "terminals": terminals, "alert_role": alert_role}
+    result = client.post("/api/users", headers=headers, json=body)
+    assert result.status_code == 201 and result.json()["user"]["alert_role"] == alert_role
+    employee = login_and_change(client, result.json())
+    me = client.get("/api/auth/me", headers=employee).json()
+    uid = me["id"]
+    url = f"/api/users/{uid}"
+    assert me["alert_role"] == alert_role and me["plan_permissions"] == []
+    assert not me.get("business_reader") and not me["business_spec_editor"]
+    assert client.patch(url, headers=employee, json={"alert_role": "none"}).status_code == 403
+    renamed = client.patch(url, headers=headers, json={"display_name": "Tên mới"})
+    assert renamed.json()["alert_role"] == alert_role
+    assert client.get("/api/auth/me", headers=employee).status_code == 200
+    revoked = client.patch(url, headers=headers, json={"alert_role": "none"})
+    assert revoked.json()["alert_role"] == "none"
+    assert client.get("/api/auth/me", headers=employee).status_code == 401
+    with store._db() as db:
+        assert store._actor(db, me)["alert_role"] == "none"
+    events = client.get(f"/api/admin/events?user_id={uid}", headers=headers).json()["items"]
+    assert events[0]["before"]["alert_role"] == alert_role and events[0]["after"]["alert_role"] == "none"
+    assert events[-1]["after"]["alert_role"] == alert_role
+
+
+def test_alert_role_validation_and_scope_changes(api):
+    client, _, created = api
+    headers = login_and_change(client, created)
+    one, both = ["cua_lo"], ["cua_lo", "ben_thuy"]
+    body = {"username": "kinhdoanh", "display_name": "Kinh doanh", "role": "viewer", "terminals": both}
+    result = client.post("/api/users", headers=headers, json=body).json()["user"]
+    assert result["alert_role"] == "none"
+    url = f"/api/users/{result['id']}"
+    for invalid in (
+            {"alert_role": "operations"}, {"alert_role": "business", "terminals": one},
+            {"alert_role": "leadership", "terminals": one}, {"alert_role": "business", "role": "admin"},
+            {"alert_role": "admin"}, {"alert_role": True}, {"alert_role": None}):
+        assert client.patch(url, headers=headers, json=invalid).status_code == 422
+    assert client.patch(url, headers=headers, json={"alert_role": "business"}).json()["alert_role"] == "business"
+    assert client.patch(url, headers=headers, json={"terminals": one}).json()["alert_role"] == "none"
+    assert client.patch(url, headers=headers, json={"alert_role": "operations"}).json()["alert_role"] == "operations"
+    moved = client.patch(url, headers=headers, json={"terminals": ["ben_thuy"]}).json()
+    assert moved["terminals"] == ["ben_thuy"] and moved["alert_role"] == "operations"
+    assert client.patch(url, headers=headers, json={"terminals": both}).json()["alert_role"] == "none"
+
+
 def test_spec_grants_reject_partial_scope_admin_and_non_boolean_inputs(api):
     client, _, created = api
     headers = login_and_change(client, created)

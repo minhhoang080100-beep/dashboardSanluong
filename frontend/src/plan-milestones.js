@@ -15,6 +15,25 @@ export function milestoneBounds(form) {
   return { start_date: `${year}-${String(first).padStart(2, '0')}-01`, end_date: new Date(Date.UTC(year, last, 0)).toISOString().slice(0, 10) };
 }
 
+// Insert only missing dates. Leave even a partially edited existing row untouched.
+export function milestonePreset(form, targetInput) {
+  if (form.metric !== 'tonnage' || !['month', 'quarter', 'year'].includes(form.period_type)) return null;
+  const bounds = milestoneBounds(form);
+  const rows = form.milestones || [];
+  if (!bounds || rows.some(({ date }) => !date || date < bounds.start_date || date > bounds.end_date)) return null;
+  const dates = new Set(rows.map((row) => row.date));
+  if (dates.size !== rows.length) return null;
+  const [year, firstMonth] = bounds.start_date.split('-').map(Number);
+  const preset = form.period_type === 'month'
+    ? [...['05', '10', '15', '20', '25'].map((day) => bounds.start_date.slice(0, 8) + day), bounds.end_date]
+    : Array.from({ length: form.period_type === 'quarter' ? 3 : 12 }, (_, i) =>
+        new Date(Date.UTC(year, firstMonth + i, 0)).toISOString().slice(0, 10));
+  const additions = preset.filter((date) => !dates.has(date))
+    .map((date) => ({ date, amount: date === bounds.end_date ? targetInput || '' : '' }));
+  if (!additions.length || rows.length + additions.length > 366) return null;
+  return [...rows, ...additions].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 const units = (value) => { const [whole, part = ''] = value.split('.'); return BigInt(whole) * 1000000n + BigInt(part.padEnd(6, '0')); };
 
 export function validateMilestones(rows, form, amount, parseAmount) {
@@ -23,12 +42,13 @@ export function validateMilestones(rows, form, amount, parseAmount) {
   const bounds = milestoneBounds(form);
   if (!bounds || form.metric !== 'tonnage') throw new Error('Mốc tiến độ áp dụng cho kế hoạch tấn theo kỳ.');
   let previousDate = '', previousAmount = 0n;
-  return rows.map((row) => {
+  return rows.map((row, index) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date || '') || !Number.isFinite(Date.parse(row.date))
       || new Date(`${row.date}T00:00:00Z`).toISOString().slice(0, 10) !== row.date
       || row.date < bounds.start_date || row.date > bounds.end_date || row.date <= previousDate) {
       throw new Error('Mốc phải nằm trong kỳ, theo thứ tự tăng dần và không trùng ngày.');
     }
+    if (!String(row.amount ?? '').trim()) throw new Error(`Nhập số tấn lũy kế tại mốc ${index + 1} hoặc xóa mốc này.`);
     const value = parseAmount(row.amount);
     const exact = units(value);
     if (exact < previousAmount || exact > units(amount)) throw new Error('Chỉ tiêu lũy kế phải tăng hoặc giữ nguyên và không vượt kế hoạch cả kỳ.');

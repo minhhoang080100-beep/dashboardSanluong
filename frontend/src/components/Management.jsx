@@ -4,12 +4,12 @@ import { apiRequest, downloadFile } from '../api-client.js';
 import { productionScopeLabel } from '../production-scope.js';
 import { reportSelectionForPlan } from '../throughput-progress.js';
 import { COMPARISONS, formatDate, formatNumber, formatTimestamp, todayInVietnam } from '../dashboard-data.js';
-import { buildPlanUpdatePayload, buildUserPayload, canGrantBusinessSpec, canManage, sameClosedReportScope, ISSUE_LABELS, ISSUE_STATUS_LABELS, MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, METRIC_LABELS, PLAN_PERIOD_LABELS, PLAN_STATUS_LABELS, PLAN_TERMINALS, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, parseVietnamesePlanAmount, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from '../management-data.js';
+import { ALERT_ROLES, buildPlanUpdatePayload, buildUserPayload, updateUserScope, canGrantBusinessSpec, canManage, sameClosedReportScope, ISSUE_LABELS, ISSUE_STATUS_LABELS, MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, METRIC_LABELS, PLAN_PERIOD_LABELS, PLAN_STATUS_LABELS, PLAN_TERMINALS, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, parseVietnamesePlanAmount, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from '../management-data.js';
 import PlanMilestones from './PlanMilestones.jsx';
 import ThroughputProgress from './ThroughputProgress.jsx';
 import BackupStatus from './BackupStatus.jsx';
 import { canCreatePlan, canApprovePlan, canDeletePlan } from '../plan-permissions.js';
-import { PlanPermissionsField, AdminAudit } from './AdminGovernance.jsx';
+import { PlanPermissionsField, AlertRoleField, AdminAudit } from './AdminGovernance.jsx';
 import './Management.css';
 
 function useResource(path, apiBase, revision = 0) {
@@ -533,25 +533,41 @@ function BusinessSpecPermission({ form, setForm, busy }) {
   </fieldset>;
 }
 
+function UserTerminalsField({ form, user, setForm, editing = false }) {
+  function selectTerminal(terminal, checked) {
+    const terminals = checked ? [...form.terminals, terminal] : form.terminals.filter(value => value !== terminal);
+    setForm(updateUserScope(form, { terminals }));
+  }
+  return <fieldset className={editing ? 'management-scope management-wide' : 'management-scope'}>
+    <legend>{editing ? 'Xí nghiệp được cấp' : 'Phạm vi xí nghiệp'}</legend>
+    {userTerminals(user).map(terminal => <label key={terminal}>
+      <input type="checkbox" checked={form.terminals.includes(terminal)}
+        onChange={event => selectTerminal(terminal, event.target.checked)} />{MANAGEMENT_TERMINALS[terminal]}
+    </label>)}
+  </fieldset>;
+}
+
 function UserEditor({ item, user, apiBase, onSaved, onCancel }) {
   const [form, setForm] = useState({ ...item, terminals: [...item.terminals] });
   const task = useTask();
   async function save(event) {
     event.preventDefault();
     const outcome = await task.run((signal) => {
-      const { display_name, role, terminals, plan_permissions, business_spec_editor } = buildUserPayload(form);
+      const { display_name, role, terminals, plan_permissions, business_spec_editor, alert_role } = buildUserPayload(form);
       const body = { display_name, role, terminals, plan_permissions };
       if (business_spec_editor !== item.business_spec_editor) body.business_spec_editor = business_spec_editor;
+      if (alert_role !== item.alert_role) body.alert_role = alert_role;
       return apiRequest(`/users/${encodeURIComponent(item.id)}`, { method: 'PATCH', body, signal, baseUrl: apiBase });
     });
     if (outcome.ok) onSaved();
   }
   return <section className="management-editor" aria-label="Sửa tài khoản"><h4>Sửa tài khoản {item.username}</h4><form className="management-form" onSubmit={save}>
     <label>Tên hiển thị<input value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} maxLength={160} required autoFocus /></label>
-    <label>Quyền tài khoản<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}>{Object.entries(MANAGEMENT_ROLES).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
-    <fieldset className="management-scope management-wide"><legend>Xí nghiệp được cấp</legend>{userTerminals(user).map((terminal) => <label key={terminal}><input type="checkbox" checked={form.terminals.includes(terminal)} onChange={(event) => setForm({ ...form, terminals: event.target.checked ? [...form.terminals, terminal] : form.terminals.filter((value) => value !== terminal) })} />{MANAGEMENT_TERMINALS[terminal]}</label>)}</fieldset>
+    <label>Quyền tài khoản<select value={form.role} onChange={(event) => setForm(updateUserScope(form, { role: event.target.value }))}>{Object.entries(MANAGEMENT_ROLES).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+    <UserTerminalsField form={form} user={user} setForm={setForm} editing />
     <PlanPermissionsField role={form.role} value={form.plan_permissions ?? (form.role === 'viewer' ? [] : ['create', 'approve'])} onChange={(plan_permissions) => setForm({ ...form, plan_permissions })} disabled={task.busy} />
     <BusinessSpecPermission form={form} setForm={setForm} busy={task.busy} />
+    <AlertRoleField form={form} onChange={alert_role => setForm({ ...form, alert_role })} disabled={task.busy} />
     <p className="management-caption management-wide">Thay đổi quyền sẽ kết thúc các phiên đăng nhập hiện tại của tài khoản.</p>
     <div className="management-actions management-wide"><button className="button primary" type="submit" disabled={task.busy}>Lưu tài khoản</button><button className="button" type="button" onClick={onCancel} disabled={task.busy}>Hủy</button></div>
   </form><TaskState task={task} /></section>;
@@ -586,14 +602,16 @@ function UsersPanel({ user, apiBase }) {
     <TemporaryPassword result={password} onDismiss={() => setPassword(null)} />
     <details className="management-editor"><summary>Tạo tài khoản</summary><form className="management-form" onSubmit={createUser}>
       <label>Tên đăng nhập<input value={form.username} onChange={update('username')} minLength={3} maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]+" autoComplete="off" required /></label><label>Tên người dùng<input value={form.display_name} onChange={update('display_name')} maxLength={160} required /></label>
-      <label>Quyền<select value={form.role} onChange={update('role')}>{Object.entries(MANAGEMENT_ROLES).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
-      <fieldset className="management-scope"><legend>Phạm vi xí nghiệp</legend>{userTerminals(user).map((terminal) => <label key={terminal}><input type="checkbox" checked={form.terminals.includes(terminal)} onChange={(event) => setForm((value) => ({ ...value, terminals: event.target.checked ? [...value.terminals, terminal] : value.terminals.filter((item) => item !== terminal) }))} />{MANAGEMENT_TERMINALS[terminal]}</label>)}</fieldset>
+      <label>Quyền<select value={form.role} onChange={(event) => setForm(updateUserScope(form, { role: event.target.value }))}>{Object.entries(MANAGEMENT_ROLES).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+      <UserTerminalsField form={form} user={user} setForm={setForm} />
       <PlanPermissionsField role={form.role} value={form.plan_permissions ?? (form.role === 'viewer' ? [] : ['create', 'approve'])} onChange={(plan_permissions) => setForm({ ...form, plan_permissions })} disabled={task.busy} />
       <BusinessSpecPermission form={form} setForm={setForm} busy={task.busy} />
+      <AlertRoleField form={form} onChange={alert_role => setForm({ ...form, alert_role })} disabled={task.busy} />
       <div className="management-actions management-wide"><button className="button primary" type="submit" disabled={task.busy}><Plus size={15} />Tạo tài khoản</button></div>
     </form></details><TaskState task={task} /><ResourceState resource={result.resource} onRetry={refresh} />
     {result.resource.data && (result.items.length ? <div className="table-scroll users-table" tabIndex={0} role="region" aria-label="Bảng tài khoản nội bộ"><table><thead><tr><th>Người dùng</th><th>Quyền</th><th>Xí nghiệp</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>{result.items.map((item) => <tr key={item.id}><th scope="row">{item.display_name}<small>{item.username}</small></th><td><span className="user-cell-label" aria-hidden="true">Quyền</span>{MANAGEMENT_ROLES[item.role] || item.role}
               {item.business_spec_editor === true && <small>Bổ sung quy cách mặt hàng</small>}
+              {item.alert_role && item.alert_role !== 'none' && Object.hasOwn(ALERT_ROLES, item.alert_role) && <small>Cảnh báo · {ALERT_ROLES[item.alert_role]}</small>}
               {item.role !== 'viewer' && item.is_active && !item.must_change_password && <small>{[canCreatePlan(item) && 'Lập kế hoạch', canApprovePlan(item) && 'Duyệt kế hoạch'].filter(Boolean).join(' · ') || 'Không có quyền kế hoạch'}</small>}</td><td><span className="user-cell-label" aria-hidden="true">Xí nghiệp</span>{userTerminals(item).map((terminal) => MANAGEMENT_TERMINALS[terminal]).join(', ')}</td><td><span className="user-cell-label" aria-hidden="true">Trạng thái</span>{item.is_active ? 'Đang hoạt động' : 'Đã khóa'}{item.must_change_password && <small>Cần đổi mật khẩu</small>}</td><td><div className="management-row-actions"><button className="button" type="button" onClick={() => { setPassword(null); setEditing(item); }} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>Sửa quyền</button><button className="button" type="button" onClick={() => resetPassword(item)} disabled={task.busy || !item.is_active || !item.terminals.every((terminal) => user.terminals.includes(terminal))}><KeyRound size={14} />Cấp mật khẩu mới</button>{item.id !== user.id && <button className="button" type="button" onClick={() => toggleActive(item)} disabled={task.busy || !item.terminals.every((terminal) => user.terminals.includes(terminal))}>{item.is_active ? 'Khóa' : 'Mở khóa'}</button>}</div></td></tr>)}</tbody></table></div> : <p className="management-empty">Chưa có tài khoản.</p>)}
   </section>;
 }

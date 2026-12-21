@@ -3,6 +3,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import Dashboard from './components/Dashboard';
 import Auth from './components/Auth';
 import SidebarAccount from './components/SidebarAccount';
+import { AlertBell, AlertCenter, AlertOverview } from './components/PlanAlerts';
+import { usePlanAlerts } from './usePlanAlerts';
 import portLogo from './assets/nghetinh-port-logo.png';
 import { permittedHash, primaryRoute } from './app-navigation';
 import { savedThrough } from './preview/preview-mode';
@@ -25,6 +27,8 @@ const systemSections = [
 
 function AppShell({ user, logout, changePassword, navigationVariant, Dock, Workspace }) {
   const sidebar = navigationVariant === 'sidebar';
+  const alerts = usePlanAlerts(user);
+  const bell = alerts.enabled && <AlertBell {...alerts.trigger} />;
   const shell = useRef(null);
   const header = useRef(null);
   const main = useRef(null);
@@ -112,7 +116,8 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
         </Suspense>
         : activeView === 'api-inspector'
         ? <Suspense fallback={<div className="view-loading" role="status">Đang tải mục kiểm tra API…</div>}><ApiInspector /></Suspense>
-        : <Dashboard user={user} activeView={activeView} anchor={hash} onPlanBusyChange={setPlanBusy} compactLayout={sidebar} reportPanel={reportPanel} searchRef={searchRef} onBusiness={openBusiness} />}
+        : <Dashboard user={user} activeView={activeView} anchor={hash} onPlanBusyChange={setPlanBusy} compactLayout={sidebar} reportPanel={reportPanel} searchRef={searchRef} onBusiness={openBusiness}
+            alertOverview={alerts.enabled && <AlertOverview {...alerts.trigger} />} />}
     </main>
   );
   return (
@@ -136,9 +141,11 @@ function AppShell({ user, logout, changePassword, navigationVariant, Dock, Works
               </a>
             ))}
           </nav>
-          {!sidebar && <div className="user-tools"><span title={user.display_name}>{user.display_name}</span><button className="button" type="button" disabled={planBusy} onClick={changePassword}>Đổi mật khẩu</button><button className="button" type="button" onClick={logout}>Đăng xuất</button></div>}
+          {!sidebar && <div className="user-tools">{bell}<span title={user.display_name}>{user.display_name}</span><button className="button" type="button" disabled={planBusy} onClick={changePassword}>Đổi mật khẩu</button><button className="button" type="button" onClick={logout}>Đăng xuất</button></div>}
         </div>
       </header>
+      {sidebar && bell}
+      {alerts.center && <AlertCenter {...alerts.center} />}
       {sidebar && <SidebarAccount user={user} logout={logout} changePassword={changePassword} busy={planBusy}
         tools={tools} currentHref={hash} onNavigate={navigate} />}
       {Workspace ? <Workspace activeView={activeView} panelRef={setReportPanel} searchRef={searchRef}>{content}</Workspace> : content}

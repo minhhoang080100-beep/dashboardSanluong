@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BERTH_RULE_VERSION } from './production-scope.js';
-import { sameClosedReportScope } from './management-data.js';
+import { availableAlertRoles, sameClosedReportScope, updateUserScope } from './management-data.js';
 import { buildPlanPayload, buildPlanUpdatePayload, buildUserPayload, canManage, parseVietnamesePlanAmount, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from './management-data.js';
 
 test('deleting a plan requires its actual revision and never guesses a missing version', () => {
@@ -185,6 +185,29 @@ test('new users need an explicit role and terminal scope; passwords are generate
   const form = { username: 'operator.1', display_name: 'Người dùng', role: 'viewer', terminals: ['cua_lo', 'unknown'], password: 'ignored' };
   assert.deepEqual(buildUserPayload(form), { username: 'operator.1', display_name: 'Người dùng', role: 'viewer', terminals: ['cua_lo'] });
   for (const change of [{ username: 'a' }, { display_name: '' }, { display_name: 'a'.repeat(161) }, { role: 'owner' }, { terminals: [] }]) assert.throws(() => buildUserPayload({ ...form, ...change }));
+});
+
+test('alert roles depend on terminal scope without conferring plan or revenue access', () => {
+  const form = { username: 'kinhdoanh', display_name: 'Kinh doanh', role: 'viewer', terminals: ['cua_lo'] };
+  assert.equal(Object.hasOwn(buildUserPayload(form), 'alert_role'), false);
+  assert.deepEqual(availableAlertRoles({ ...form, terminals: [] }), ['none']);
+  assert.deepEqual(availableAlertRoles(form), ['none', 'operations']);
+  assert.throws(() => buildUserPayload({ ...form, alert_role: 'business' }), /Vai trò cảnh báo/);
+  const ops = { ...form, alert_role: 'operations' };
+  assert.deepEqual(buildUserPayload(ops), ops);
+  const full = updateUserScope(ops, { terminals: ['cua_lo', 'ben_thuy'] });
+  assert.equal(full.alert_role, 'none');
+  assert.deepEqual(availableAlertRoles(full), ['none', 'business', 'leadership']);
+  assert.throws(() => buildUserPayload({ ...full, alert_role: 'operations' }), /Vai trò cảnh báo/);
+  for (const alert_role of ['business', 'leadership']) {
+    const recipient = { ...full, alert_role };
+    assert.deepEqual(buildUserPayload(recipient), recipient);
+    assert.equal(updateUserScope(recipient, { terminals: ['ben_thuy'] }).alert_role, 'none');
+    const admin = updateUserScope(recipient, { role: 'admin' });
+    assert.equal(admin.alert_role, 'none');
+    assert.deepEqual(availableAlertRoles(admin), ['none']);
+    assert.throws(() => buildUserPayload({ ...admin, alert_role }), /Vai trò cảnh báo/);
+  }
 });
 
 test('business specification grants require explicit selection and both terminals', () => {

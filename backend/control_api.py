@@ -17,6 +17,7 @@ else:
 
 router = APIRouter(prefix="/api")
 Terminal = Literal["cua_lo", "ben_thuy"]
+AlertRole = Literal["none", "operations", "business", "leadership"]
 PlanTerminal = Literal['all', 'cua_lo', 'ben_thuy']
 PlanPeriod = Literal['week', 'month', 'quarter', 'year', 'custom', 'voyage']
 
@@ -93,6 +94,7 @@ class UserBody(InputModel):
     password: SecretStr | None = Field(default=None, min_length=12, max_length=1024)
     plan_permissions: list[Literal['create', 'approve']] | None = Field(default=None, max_length=2)
     business_spec_editor: bool = Field(default=False, strict=True)
+    alert_role: AlertRole = "none"
 
 
 class UserUpdate(InputModel):
@@ -102,6 +104,7 @@ class UserUpdate(InputModel):
     is_active: bool | None = None
     plan_permissions: list[Literal['create', 'approve']] | None = Field(default=None, max_length=2)
     business_spec_editor: bool = Field(default=False, strict=True)
+    alert_role: AlertRole = "none"
 
 
 class PlanMilestone(InputModel):

@@ -99,7 +99,7 @@ function Attention({review,summary,period,onBusiness,onReview}) {
   </section>;
 }
 
-export default function ExecutiveOverview({user,filters,today,revision,data,onBusiness,onReview,metrics,history,terminals,progress,receipts}) {
+export default function ExecutiveOverview({user,filters,today,revision,data,onBusiness,onReview,metrics,history,terminals,progress,receipts,alertOverview}) {
   const {summary,period,pending,reason}=useRevenue(user,filters,today,revision);
   const showRevenue=summary||pending;
   return <div className="executive-home">
@@ -118,6 +118,7 @@ export default function ExecutiveOverview({user,filters,today,revision,data,onBu
     </section>
     {reason && <div className="exec-remark"><ReceiptText size={16} aria-hidden="true"/>{reason}
       <a className="exec-link" href="#business">Kinh doanh <ArrowUpRight size={14}/></a></div>}
+    {alertOverview}
     <Attention review={data?.meta.review} summary={summary} period={period} onBusiness={onBusiness} onReview={onReview}/>
     {progress}
     <div className="exec-pair">{history}{summary?<RevenueChart summary={summary} period={period} onBusiness={onBusiness}/>:terminals}</div>

@@ -25,6 +25,28 @@ def account(store, admin, role="viewer", terminals=None, username="reader"):
     return store.change_password(first["token"], created["temporary_password"], PASSWORD)
 
 
+def test_alert_role_migration_defaults_to_read_only_and_preserves_existing_access(state):
+    store, admin, _, _ = state
+    scoped = account(store, admin, role="admin", username="localadmin")["user"]
+    session = account(store, admin, role="manager", terminals=["cua_lo", "ben_thuy"], username="leadership")
+    uid = session["user"]["id"]
+    with sqlite3.connect(store.path) as db:
+        db.execute("ALTER TABLE users DROP COLUMN alert_role")
+    migrated = ControlStore(store.path, clock=store.clock)
+    assert migrated.authenticate(session["token"])["alert_role"] == "none"
+    with pytest.raises(ControlError) as error:
+        migrated.update_user(scoped, uid, alert_role="leadership")
+    assert error.value.code == "TERMINAL_FORBIDDEN"
+    migrated.update_user(admin, uid, business_spec_editor=True, plan_permissions=["create"])
+    changed = migrated.update_user(admin, uid, alert_role="business")
+    assert changed["business_spec_editor"] and changed["plan_permissions"] == ["create"]
+    reopened = ControlStore(store.path, clock=store.clock)
+    with reopened._db() as db:
+        assert reopened._actor(db, session["user"])["alert_role"] == "business"
+    assert reopened.update_user(admin, uid, role="admin")["alert_role"] == "none"
+    assert reopened.update_user(admin, uid, role="manager")["alert_role"] == "none"
+
+
 def test_spec_grants_migrate_closed_and_require_full_admin_scope(state):
     store, admin, _, _ = state
     scoped = account(store, admin, role="admin", username="localadmin")["user"]
