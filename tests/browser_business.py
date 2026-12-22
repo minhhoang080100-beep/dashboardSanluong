@@ -215,12 +215,15 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
         request = route.request
         url = urlparse(request.url)
         if url.netloc == "dashboard.test":
-            if url.path == "/api/auth/me" or url.path.startswith("/api/business/"):
+            bell = url.path == "/api/plan-alerts" and request.method == "GET" and not url.query
+            if bell or url.path == "/api/auth/me" or url.path.startswith("/api/business/"):
                 if url.path == "/api/business/invoices/search":
                     assert request.method == "POST" and not url.query
                     lookups.append(request.post_data_json)
                 res = client.request(request.method, url.path, params=parse_qs(url.query), content=request.post_data_buffer,
                                      headers={k: v for k, v in request.headers.items() if k in ("authorization","content-type")})
+                if bell:
+                    assert res.status_code == 200 and isinstance(res.json()["items"], list)
                 if url.path == "/api/business/export":
                     exports.append(parse_qs(url.query))
                 return route.fulfill(status=res.status_code, body=res.content, content_type=res.headers["content-type"])
