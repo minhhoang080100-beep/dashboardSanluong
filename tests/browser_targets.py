@@ -25,8 +25,8 @@ FILTER_KEYS = ("start_date", "end_date", "terminal", "production_scope")
 PLAN_PERIOD_QUERY_KEYS = {"period_type", "week", "month", "quarter", "year", "start_date", "end_date", "voyage_id"}
 
 
-def check_midnight_draft(browser, url):
-    """A new Vietnam day updates the preview without silently changing actuals."""
+def check_midnight_rollover(browser, url, *, edited):
+    """Follow the current month on a new Vietnam day, but preserve unapplied filters."""
     page = browser.new_page(viewport={"width": 1440, "height": 1050})
     page.clock.install(time=datetime(2026, 9, 17, 16, 59, 30, tzinfo=timezone.utc))
     auth = install_auth_fixture(page)
@@ -53,17 +53,25 @@ def check_midnight_draft(browser, url):
         expect(page.locator(".report-context")).to_contain_text("01/09/2026 – 17/09/2026")
         expect(page.get_by_role("button", name="Xuất báo cáo CSV", exact=True)).to_be_enabled()
         before = len(requests)
+        terminal = period_controls(page).get_by_label("Phạm vi xí nghiệp", exact=True)
+        expect(terminal).to_have_value("all")
+        if edited:
+            terminal.select_option("cua_lo")
+            expect(period_controls(page).locator(".draft-note")).to_be_visible()
         page.clock.fast_forward(91000)
         expect(page.locator(".report-period-preview")).to_contain_text("01/09/2026 – 18/09/2026")
-        expect(page.locator(".report-context")).to_contain_text("01/09/2026 – 17/09/2026")
-        expect(period_controls(page).locator(".draft-note")).to_be_visible()
-        expect(page.get_by_role("button", name="Xuất báo cáo CSV", exact=True)).to_be_disabled()
-        assert len(requests) == before, "midnight preview must not trigger a report read"
-        apply_report(page)
+        if edited:
+            expect(terminal).to_have_value("cua_lo")
+            expect(page.locator(".report-context")).to_contain_text("01/09/2026 – 17/09/2026")
+            expect(period_controls(page).locator(".draft-note")).to_be_visible()
+            expect(page.get_by_role("button", name="Xuất báo cáo CSV", exact=True)).to_be_disabled()
+            assert len(requests) == before, "midnight must not apply a draft"
+            apply_report(page)
         expect(page.locator(".report-context")).to_contain_text("01/09/2026 – 18/09/2026")
         expect(page.get_by_role("button", name="Xuất báo cáo CSV", exact=True)).to_be_enabled()
         expect(period_controls(page).locator(".draft-note")).to_have_count(0)
         assert len(requests) > before and requests[-1]["end_date"] == "2026-09-18"
+        assert requests[-1]["terminal"] == ("cua_lo" if edited else "all")
         assert not errors, errors
         assert not auth["unexpected"], auth["unexpected"]
     finally:
@@ -644,8 +652,10 @@ def main():
         assert not errors, errors
         assert not auth["unexpected"], auth["unexpected"]
         assert all(row["status"] == "approved" for row in state["plans"])
-        check_midnight_draft(browser, args.url)
-        checks.append("Vietnam midnight extends only the monthly draft preview; old snapshot and disabled CSV remain until explicit submission")
+        check_midnight_rollover(browser, args.url, edited=False)
+        checks.append("Vietnam midnight refreshes an untouched current month without changing its terminal")
+        check_midnight_rollover(browser, args.url, edited=True)
+        checks.append("midnight preserves a pending terminal selection and keeps CSV disabled until explicit submission")
         check_plan_scope_recovery(browser, args.url)
         checks.append("a Cửa Lò target on Bến Thủy report is metadata only; opening matching actuals yields 100%, never the wrong 200%")
         checks.append("refreshing empty plan progress discovers newly approved targets without another dashboard read and disables double refresh")
