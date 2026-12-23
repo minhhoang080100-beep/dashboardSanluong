@@ -5,9 +5,9 @@ import math
 import re
 
 if __package__:
-    from .control_store import TERMINALS, milestone_pace
+    from .control_store import TERMINALS, milestone_pace, tonnage_hold
 else:
-    from control_store import TERMINALS, milestone_pace
+    from control_store import TERMINALS, milestone_pace, tonnage_hold
 
 
 _VIETNAM = timezone(timedelta(hours=7))
@@ -44,6 +44,9 @@ def _quality_reason(meta):
     """Only tonnage issues block throughput. TEU coverage is independent."""
     coverage = meta.get("metric_coverage", {}).get("tonnage", {})
     issues = meta.get("review", {}).get("counts", {})
+    hold = tonnage_hold(meta)
+    if hold:
+        return hold
     if issues.get("over_dwt"):
         return "Đối chiếu phiếu vượt trọng tải tàu với hồ sơ tàu và phiếu cân."
     if issues.get("zero_weight") or coverage.get("missing_weight_rows"):

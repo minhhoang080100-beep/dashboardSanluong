@@ -1,6 +1,6 @@
 """Bounded plan imports and typed, formula-safe production workbook exports."""
 from datetime import date, datetime, timezone, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from io import BytesIO
 import math
 import zipfile
@@ -199,6 +199,18 @@ def parse_plan_workbook(content):
     return {'rows': rows, 'errors': errors, 'valid': bool(rows) and not errors}
 
 
+def _plan_percent(row, field='completion_percent'):
+    """Never round a shortfall up when Excel formats the numeric cell."""
+    if row.get(field) is None:
+        return None
+    # Old monthly snapshots can contain a percentage already rounded to
+    # 100.0. Use only their frozen quantities, without querying a new plan.
+    saved = Decimal(str(row[field]))
+    if row.get('actual') is not None and row.get('target') and row['target'] > 0:
+        saved = Decimal(str(row['actual'])) * 100 / Decimal(str(row['target']))
+    return saved.quantize(Decimal('0.01'), rounding=ROUND_DOWN)
+
+
 def report_workbook(report, operations, *, title='Báo cáo sản lượng', shifts=None, planning=None):
     book = Workbook()
     summary_sheet = book.active
@@ -225,6 +237,8 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
         ['Mã phạm vi sản lượng', scope['production_scope'] or 'legacy', None],
         ['Phiên bản quy tắc cầu cập đầu tiên', scope['berth_rule_version'] or 'Chưa được lưu trong bản dữ liệu này', None],
     ]
+    if meta.get('unclassified_rows'):
+        rows.append(['Phiếu chưa xác định cầu ngoài báo cáo', meta['unclassified_rows'], 'Phiếu'])
     if scope['legacy_scope']:
         rows.append(['Phân loại theo cầu cập đầu tiên', 'Bản dữ liệu cũ chưa lưu phạm vi này; không tự áp dụng quy tắc hiện tại cho lịch sử.', None])
     comparison = meta.get('previous_period')
@@ -243,6 +257,9 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
         if planning.get('eligible'):
             rows.append(['Phạm vi kế hoạch đã chốt', scope['production_scope_label'], None])
     for field, value in meta.get('selection', {}).items():
+        if field == 'metric' and value == 'teu':
+            rows.append(['Chỉ tiêu được chọn', 'TEU, gồm cả phiếu chưa xác định được kích cỡ hoặc số lượng', None])
+            continue
         if value is not None and field not in {'operation_filter', 'production_scope'}:
             labels = {'day': 'Ngày tác nghiệp được chọn', 'terminal': 'Xí nghiệp được chọn', 'cargo': 'Nhóm hàng được chọn', 'customer_id': 'ID khách hàng', 'customer_terminal': 'Xí nghiệp khách hàng', 'voyage_id': 'ID chuyến', 'issue': 'Nhóm đối soát'}
             rows.append([labels.get(field, field), str(value) if field in {'customer_id', 'voyage_id'} else value, None])
@@ -310,7 +327,7 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
                            'Căn cứ duyệt', 'ID người duyệt', 'Thời điểm duyệt'], [
                 [row.get('terminal_name'), planning.get('period', {}).get('month'), 'Tấn' if row['metric'] == 'tonnage' else 'TEU',
                  str(row['plan_id']) if row.get('plan_id') is not None else None, row.get('plan_version'), row.get('target'),
-                 row.get('actual'), row.get('remaining'), row.get('completion_percent'),
+                 row.get('actual'), row.get('remaining'), _plan_percent(row),
                  actual_labels.get(row.get('actual_status'), row.get('actual_status')), labels.get(row.get('status'), row.get('status')),
                  row.get('reference'), str(row['approved_by']) if row.get('approved_by') is not None else None, row.get('approved_at')]
                 for row in planning.get('rows', [])
@@ -324,7 +341,7 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
                            '% hoàn thành xác nhận', '% tạm tính', 'Đã đạt', 'Trạng thái', 'Nguồn mục tiêu',
                            'ID / phiên bản kế hoạch', 'Căn cứ duyệt'], [
                 [labels.get(item['period_type'], item['period_type']), item['period_key'], item['start_date'], item['end_date'],
-                 item['target'], item['actual'], item['completion_percent'], item['provisional_completion_percent'],
+                 item['target'], item['actual'], _plan_percent(item), _plan_percent(item, 'provisional_completion_percent'),
                  'Đã đạt' if item['achieved'] else 'Chưa xác nhận đạt' if item['provisional'] else 'Chưa đạt',
                  item.get('reason') or item['status'], {'company': 'Toàn công ty', 'terminals': 'Tổng hai cảng', 'terminal': 'Cảng được chọn'}.get(item['target_source']),
                  '; '.join(f"{plan['id']} / v{plan['version']}" for plan in item['plans']),
@@ -343,7 +360,7 @@ def report_workbook(report, operations, *, title='Báo cáo sản lượng', shi
                            'Trạng thái', 'ID / phiên bản kế hoạch'], [
                 [item['period_key'], item['start_date'], item['pace'].get('milestone_date'),
                  item['pace'].get('target'), item['pace'].get('actual'), item['pace'].get('difference'),
-                 item['pace'].get('completion_percent'), item['pace'].get('reason') or
+                 _plan_percent(item['pace']), item['pace'].get('reason') or
                  ('Đủ dữ liệu đối chiếu' if item['pace'].get('status') == 'ready' else 'Chưa đủ dữ liệu đối chiếu'),
                  '; '.join(f"{plan['id']} / v{plan['version']}" for plan in item['plans'])]
                 for item in milestone_items

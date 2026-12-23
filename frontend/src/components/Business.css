@@ -275,3 +275,21 @@
 @media print { .biz-goods-info .biz-actions { display: none; } }
 .biz-goods-groups .biz-scroll tbody tr:nth-child(6) > * { border-top: 2px solid var(--border-color); }
 .biz-goods-groups .biz-scroll tbody tr:nth-child(n+6) { background: var(--surface-muted); }
+
+.biz-archive, .biz-archive form, .biz-archive label { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; }
+.biz-archive, .biz-archive label { font-size:14px; }
+.biz-archive form { color:var(--text-main); padding:14px; background:var(--bg-main); border-radius:12px; }
+.biz-archive .biz-row label { flex:1 1 320px; min-width:0; }
+.biz-archive input { width:100%; min-width:0; border-radius:9px; color:var(--text-main); border:1px solid var(--border-color); padding:10px; background:var(--surface); }
+.biz-archive summary { color:var(--biz-accent); font-weight:600; cursor:pointer; }
+.biz-archive details p { margin-top:10px; overflow-wrap:anywhere; }
+.biz-archive .biz-actions button[aria-pressed=true] { background:var(--biz-accent); color:white; }
+.biz-archive .biz-actions { max-width:100%; flex-wrap:wrap; }
+.biz-root .biz-archive .biz-row button { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+@media (max-width:420px) {
+  .biz-archive form { padding:10px; }
+  .biz-archive .biz-row .biz-actions { width:100%; gap:8px; }
+  .biz-archive .biz-row .biz-actions button { flex:1 1 auto; min-height:44px; }
+  .biz-archive form .biz-row .biz-actions button { flex-basis:100%; }
+}
+@media print { .biz-archive { display:none; } }

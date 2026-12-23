@@ -1,6 +1,14 @@
 # Sao lưu dữ liệu quản trị
 
-Phạm vi sao lưu là SQLite quản trị: tài khoản, kế hoạch, phiên bản, nhật ký và báo cáo đã chốt. Không sao lưu SQL Server SmartTOS; việc sao lưu hệ thống nguồn thuộc đơn vị vận hành SQL Server. Cache báo cáo có thể tái tạo nên không nằm trong bản sao này.
+Tác vụ sao lưu SQLite quản trị gồm tài khoản, kế hoạch, cảnh báo, nhật ký và báo cáo đã chốt. Bản sao Bravo đi kèm gồm báo cáo tổng hợp hiện hành và các phiên bản năm trước. SQL Server SmartTOS và Bravo do đơn vị vận hành nguồn sao lưu riêng.
+
+## Quy trình từ 23/12/2026
+
+Tác vụ gọi `/api/health/live` trên đúng tên miền Railway của dashboard trước khi sao lưu để đánh thức dịch vụ. Nếu Railway trả về thông tin phiên thay cho dữ liệu, tác vụ thử lại tối đa ba lần và chỉ xác nhận sau khi kiểm tra nội dung. Máy chạy tác vụ cần bật, đăng nhập Windows và có phiên Railway CLI hợp lệ.
+
+Mỗi bản mới có hai tệp cùng tên gốc, một tệp `.sqlite3` và một tệp `.bravo.zip`. Luôn phục hồi cả hai từ cùng một lần sao lưu. Giải nén báo cáo vào thư mục biệt lập cạnh bản SQLite thử nghiệm, giữ nguyên tên của từng tệp JSON. Đối chiếu mã kiểm tra của cặp tệp với `managed-backups.json`. Kiểm tra danh sách người dùng, kế hoạch, phản hồi cảnh báo và thử mở các năm đã chốt trước khi chuyển dữ liệu. Các bản cũ chỉ có SQLite sẽ không chứa báo cáo Bravo.
+
+Khi cài lại, chỉ định đúng thư mục dự án chứa Python và nơi lưu bản sao. Bộ cài sao chép hai tệp Python thực thi vào thư mục được giới hạn quyền của tác vụ và giữ định danh Railway đã cấu hình. Lần đầu cần truyền `-RailwayProjectId`, `-RailwayServiceId`, `-RailwayEnvironmentId`, `-DashboardHost`. Tên máy chủ có dạng `ten-dich-vu.up.railway.app`, không kèm giao thức hay đường dẫn. Cài lại sau khi cập nhật mã sao lưu.
 
 ## Ghi nhận thiết lập ngày 18/09/2026
 
@@ -24,7 +32,7 @@ Sau khi đăng nhập Railway CLI trên tài khoản Windows vận hành và t�
 
 ```powershell
 .\scripts\install-backup-task.ps1
-.\.venv-audit\Scripts\python.exe -B backend\backup_job.py --config backend\.data\backups\automatic\job-config.json
+Start-ScheduledTask -TaskName 'NgheTinhDashboard-DailyBackup'
 Get-ScheduledTask -TaskName 'NgheTinhDashboard-DailyBackup'
 Get-ScheduledTaskInfo -TaskName 'NgheTinhDashboard-DailyBackup'
 ```

@@ -49,6 +49,8 @@ Với Excel, tải mẫu mới, chọn `week` ở cột **Loại kế hoạch** 
 
 Tỷ lệ hoàn thành = **tấn thông qua thực tế của kỳ báo cáo / chỉ tiêu kế hoạch × 100%**.
 
+Dashboard và tệp Excel hiển thị tối đa hai chữ số thập phân, bỏ phần lẻ tiếp theo để tránh làm tròn lên qua ngưỡng. Ví dụ, 299.900 tấn trên 300.000 tấn hiển thị 99,96% và còn thiếu 100 tấn. Với bản chốt cũ, tỷ lệ hiển thị dùng số thực hiện và chỉ tiêu đã chốt cùng phiên bản. Dữ liệu lưu ban đầu được giữ nguyên.
+
 | Tỷ lệ | Màu |
 |---|---|
 | Dưới 20% | Đỏ |

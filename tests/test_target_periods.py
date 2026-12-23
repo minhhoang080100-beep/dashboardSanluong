@@ -81,6 +81,19 @@ def test_invalid_actual_or_zero_target_does_not_create_percentage(actual,coverag
     assert value['band'] is None and value['achieved'] is False
 
 
+def test_data_review_prevents_claiming_achievement_but_retains_measured_weight(state):
+    store, admin, _, _ = state
+    target(store, admin, amount=100)
+    for field in ('negative_tonnage_rows', 'unclassified_tonnage_rows'):
+        data = report(value=101)
+        data['meta'][field] = 1
+        item = store.throughput_progress(admin, data)['items'][0]
+        assert item['actual_status'] == 'ready' and item['actual'] == 101
+        assert item['status'] == 'partial' and item['provisional'] and not item['achieved']
+        assert item['completion_percent'] is None and item['provisional_completion_percent'] == 101
+        assert item['pace']['status'] == 'unknown' and item['pace']['reason'] == item['reason']
+
+
 def test_company_target_precedence_complete_terminal_sum_and_overlapping_periods(state):
     store, admin, _, _ = state
     left = target(store, admin, terminal='cua_lo', amount=100)

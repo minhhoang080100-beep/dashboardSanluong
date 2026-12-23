@@ -73,7 +73,7 @@ class _Flight:
 
 # Change independently of the berth rule when computed metrics or the data
 # retained for a live report change. Durable closed reports are not cache entries.
-REPORT_REVISION = "2026-12-20.2"
+REPORT_REVISION = "2026-12-23.1"
 _OPERATION_FILTERS = frozenset({"all", "with_values", "missing_weight"})
 _ISSUES = frozenset({"all", "missing_weight", "unknown_unit", "negative"})
 _METRIC_OPERATIONS = ("get_report", "get_report_snapshot", "drilldown", "get_voyage_from_report",
@@ -459,12 +459,14 @@ class ReportingService:
         return self._measure("export_snapshot", export)
 
     def _scope(self, snapshot, *, day=None, terminal=None, cargo=None, customer_id=None,
-               customer_terminal=None, voyage_id=None, issue="all", production_scope=None):
+               customer_terminal=None, voyage_id=None, issue="all", production_scope=None, metric=None):
         filters = snapshot.report["meta"]["filters"]
         if production_scope is not None and production_scope != filters["production_scope"]:
             raise ValueError("Phạm vi sản lượng không khớp phiên báo cáo.")
         if not isinstance(issue, str) or issue not in _ISSUES:
             raise ValueError("Nhóm dữ liệu cần đối soát không hợp lệ.")
+        if metric not in (None, "teu"):
+            raise ValueError("Chỉ tiêu chi tiết không hợp lệ.")
         if terminal == "all":
             terminal = None
         if terminal is not None and terminal not in TERMINALS:
@@ -501,6 +503,10 @@ class ReportingService:
                 continue
             if cargo is not None and _cargo_group(row) != cargo:
                 continue
+            # The TEU denominator includes unresolved candidates whose source
+            # cargo is still "Khác". Preserve that label for cargo reports.
+            if metric == "teu" and not row["container_row_count"]:
+                continue
             selected_customer = None if customer_id == "unassigned" else customer_id
             if customer_id is not None and (row["terminal_id"] != customer_terminal or row.get("customer_id") != selected_customer):
                 continue
@@ -519,6 +525,8 @@ class ReportingService:
         selected = {"day": day.isoformat() if day is not None else None, "terminal": terminal,
                     "cargo": cargo, "customer_id": customer_id, "customer_terminal": customer_terminal,
                     "voyage_id": voyage_id, "issue": issue, "production_scope": filters["production_scope"]}
+        if metric is not None:
+            selected["metric"] = metric
         return rows, selected
 
     def _aggregate_scope(self, snapshot, rows, terminal=None):
@@ -532,12 +540,12 @@ class ReportingService:
 
     def drilldown(self, report_id, *, day=None, terminal=None, cargo=None, customer_id=None,
                   customer_terminal=None, voyage_id=None, issue="all", operation_filter="all", page=1, page_size=25,
-                  production_scope=None):
+                  production_scope=None, metric=None):
         def drill():
             snapshot = self._snapshot(report_id)
             rows, selected = self._scope(snapshot, day=day, terminal=terminal, cargo=cargo,
                 customer_id=customer_id, customer_terminal=customer_terminal, voyage_id=voyage_id, issue=issue,
-                production_scope=production_scope)
+                production_scope=production_scope, metric=metric)
             operations = _paged(rows, operation_filter, page, page_size)
             report = self._aggregate_scope(snapshot, rows, selected["terminal"])
             selected["operation_filter"] = operation_filter
@@ -552,7 +560,7 @@ class ReportingService:
         return self._measure("drilldown", drill)
 
     def export_drilldown(self, report_id, *, day=None, terminal=None, cargo=None, customer_id=None,
-                         customer_terminal=None, voyage_id=None, issue="all", operation_filter="all", production_scope=None):
+                         customer_terminal=None, voyage_id=None, issue="all", operation_filter="all", production_scope=None, metric=None):
         """Export one selected bounded fact set without repeating per-page aggregation."""
         def export():
             if not isinstance(operation_filter, str) or operation_filter not in _OPERATION_FILTERS:
@@ -560,7 +568,7 @@ class ReportingService:
             snapshot = self._snapshot(report_id)
             rows, selected = self._scope(snapshot, day=day, terminal=terminal, cargo=cargo,
                 customer_id=customer_id, customer_terminal=customer_terminal, voyage_id=voyage_id, issue=issue,
-                production_scope=production_scope)
+                production_scope=production_scope, metric=metric)
             report = self._aggregate_scope(snapshot, rows, selected["terminal"])
             included = rows if operation_filter == "all" else [row for row in rows if (
                 _has_values(row) if operation_filter == "with_values" else row.get("native_weight") is None)]
@@ -570,6 +578,10 @@ class ReportingService:
                 snapshot_filters=deepcopy(snapshot.report["meta"]["filters"]), selection=selected,
                 operations_filter=operation_filter, exported_row_count=len(included),
                 read_consistency="immutable_report_snapshot")
+            if not any(selected.get(key) is not None for key in ("day", "terminal", "cargo", "metric", "customer_id", "voyage_id")) and issue == "all":
+                for key in ("unclassified_rows", "unclassified_tonnage_rows"):
+                    if key in snapshot.report["meta"]:
+                        report["meta"][key] = snapshot.report["meta"][key]
             return {"report": report, "operations": [_operation(row) for row in included],
                     "shifts": _shift_totals(rows)}
         return self._measure("export_drilldown", export)

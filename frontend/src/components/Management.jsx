@@ -2,6 +2,7 @@ import { Fragment, createContext, useContext, useEffect, useId, useRef, useState
 import { Activity, Archive, ChartNoAxesCombined, Check, ClipboardCheck, ClipboardList, DatabaseBackup, Download, Eye, EyeOff, History, KeyRound, ListChecks, Plus, RefreshCw, SlidersHorizontal, Trash2, Upload, Users } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api-client.js';
 import { productionScopeLabel } from '../production-scope.js';
+import { capturedPlanRate, formatPlanRate } from '../plan-rate.js';
 import { reportSelectionForPlan } from '../throughput-progress.js';
 import { COMPARISONS, formatDate, formatNumber, formatTimestamp, todayInVietnam } from '../dashboard-data.js';
 import { ALERT_ROLES, buildPlanUpdatePayload, buildUserPayload, updateUserScope, canGrantBusinessSpec, canManage, sameClosedReportScope, ISSUE_LABELS, ISSUE_STATUS_LABELS, MANAGEMENT_ROLES, MANAGEMENT_TERMINALS, METRIC_LABELS, PLAN_PERIOD_LABELS, PLAN_STATUS_LABELS, PLAN_TERMINALS, planAmountInput, planDateDefaults, planDeletePayload, planEntryPeriod, planPeriodEligibility, planPeriodFields, planPeriodLabel, planTerminals, planWeekDates, parseVietnamesePlanAmount, queryPath, userTerminals, validatedItems, validatePlanEntry, validatedPlanPreview } from '../management-data.js';
@@ -91,6 +92,14 @@ function Pager({ page, pageSize = 25, total, onChange, disabled = false }) {
   return <div className="management-pagination"><span>Trang {page}/{pages} · {formatNumber(total, 0)} mục</span><div><button className="button" type="button" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}>Trước</button><button className="button" type="button" disabled={disabled || page >= pages} onClick={() => onChange(page + 1)}>Sau</button></div></div>;
 }
 
+function PlanCompletion({ row }) {
+  const rate = capturedPlanRate(row);
+  if (rate == null) return '—';
+  return <span className="plan-completion">{formatPlanRate(rate)}
+    <progress aria-hidden="true" max="100" value={Math.max(0, Math.min(100, rate))} />
+  </span>;
+}
+
 function PlanProgress({ report, filters, apiBase }) {
   const [revision, setRevision] = useState(0);
   const eligibility = planPeriodEligibility(filters);
@@ -100,8 +109,7 @@ function PlanProgress({ report, filters, apiBase }) {
     <p className="management-caption">Đối chiếu riêng theo từng xí nghiệp · Thực hiện từ {formatDate(filters.start_date)} đến {formatDate(filters.end_date)} · Kế hoạch cả tháng</p>
     {!reportId ? <p className="management-empty">Tải báo cáo sản lượng để đối chiếu kế hoạch.</p> : !eligibility.eligible ? <p className="management-empty">Chọn từ đầu tháng đến ngày cần xem trong cùng tháng để đối chiếu kế hoạch tháng.</p> : <>
       <ResourceState resource={resource} onRetry={() => setRevision((value) => value + 1)} />
-      {resource.data && (resource.data.eligible && Array.isArray(resource.data.rows) && resource.data.rows.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng thực hiện kế hoạch tháng"><table><thead><tr><th>Xí nghiệp</th><th>Chỉ tiêu</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Còn lại</th><th>Đối chiếu</th></tr></thead><tbody>{resource.data.rows.map((row) => <tr key={`${row.terminal}/${row.metric}`}><th scope="row">{row.terminal_name || MANAGEMENT_TERMINALS[row.terminal]}</th><td>{METRIC_LABELS[row.metric] || row.metric}{row.plan_version && <small>Phiên bản {row.plan_version}</small>}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : <span className="plan-completion">{formatNumber(row.completion_percent, 1)}%
-          <progress aria-hidden="true" max="100" value={Math.max(0, Math.min(100, row.completion_percent))} /></span>}</td><td>{formatNumber(row.remaining)}</td><td>{{ ready: 'Đủ dữ liệu', missing_plan: 'Chưa có kế hoạch duyệt', incomplete_actual: 'Chưa đủ số liệu', zero_target: 'Kế hoạch bằng 0' }[row.status] || '—'}</td></tr>)}</tbody></table></div> : <p className="management-empty">{resource.data.reason || 'Chưa có kế hoạch phù hợp với kỳ báo cáo.'}</p>)}
+      {resource.data && (resource.data.eligible && Array.isArray(resource.data.rows) && resource.data.rows.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng thực hiện kế hoạch tháng"><table><thead><tr><th>Xí nghiệp</th><th>Chỉ tiêu</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Còn lại</th><th>Đối chiếu</th></tr></thead><tbody>{resource.data.rows.map((row) => <tr key={`${row.terminal}/${row.metric}`}><th scope="row">{row.terminal_name || MANAGEMENT_TERMINALS[row.terminal]}</th><td>{METRIC_LABELS[row.metric] || row.metric}{row.plan_version && <small>Phiên bản {row.plan_version}</small>}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td><PlanCompletion row={row} /></td><td>{formatNumber(row.remaining)}</td><td>{{ ready: 'Đủ dữ liệu', missing_plan: 'Chưa có kế hoạch duyệt', incomplete_actual: 'Chưa đủ số liệu', zero_target: 'Kế hoạch bằng 0' }[row.status] || '—'}</td></tr>)}</tbody></table></div> : <p className="management-empty">{resource.data.reason || 'Chưa có kế hoạch phù hợp với kỳ báo cáo.'}</p>)}
     </>}
   </section>;
 }
@@ -652,8 +660,7 @@ function ClosedPlanSnapshot({ item, apiBase, onClose }) {
   const plans = Array.isArray(planning?.plans) ? planning.plans : [];
   return <section className="management-editor" aria-label="Kế hoạch tại thời điểm chốt"><div className="management-heading"><h4>Kế hoạch tại thời điểm chốt · Phiên bản báo cáo {item.version}</h4><button className="button" type="button" onClick={onClose}>Đóng kế hoạch đã chốt</button></div><ResourceState resource={resource} />{resource.data && (!planning?.captured ? <p className="management-empty">Bản chốt này chưa lưu kế hoạch tại thời điểm chốt.</p> : <><p className="management-caption">Kế hoạch và tỷ lệ hoàn thành được giữ theo lần chốt này.</p>{!planning.eligible && <p className="management-empty">{planning.reason || 'Kỳ này không đủ điều kiện đối chiếu kế hoạch tháng.'}</p>}{Array.isArray(planning.rows) && planning.rows.length > 0 && <div className="table-scroll" tabIndex={0} role="region" aria-label="Bảng kế hoạch tại thời điểm chốt"><table><thead><tr><th>Xí nghiệp / chỉ tiêu</th><th>Phiên bản kế hoạch</th><th>Kế hoạch</th><th>Thực hiện</th><th>Hoàn thành</th><th>Văn bản / duyệt</th></tr></thead><tbody>{planning.rows.map((row) => {
       const plan = plans.find((value) => value.id === row.plan_id) || {};
-      return <tr key={`${row.terminal}/${row.metric}`}><th>{MANAGEMENT_TERMINALS[row.terminal] || row.terminal}<small>{METRIC_LABELS[row.metric] || row.metric}</small></th><td>{row.plan_version || '—'}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td>{row.completion_percent == null ? '—' : <span className="plan-completion">{formatNumber(row.completion_percent, 1)}%
-          <progress aria-hidden="true" max="100" value={Math.max(0, Math.min(100, row.completion_percent))} /></span>}</td><td>{row.reference || plan.reference || 'Chưa có kế hoạch duyệt'}{(row.approved_at || plan.approved_at) && <small>{formatTimestamp(row.approved_at || plan.approved_at)} · ID {row.approved_by || plan.approved_by}</small>}</td></tr>;
+      return <tr key={`${row.terminal}/${row.metric}`}><th>{MANAGEMENT_TERMINALS[row.terminal] || row.terminal}<small>{METRIC_LABELS[row.metric] || row.metric}</small></th><td>{row.plan_version || '—'}</td><td>{formatNumber(row.target)}</td><td>{formatNumber(row.actual)}</td><td><PlanCompletion row={row} /></td><td>{row.reference || plan.reference || 'Chưa có kế hoạch duyệt'}{(row.approved_at || plan.approved_at) && <small>{formatTimestamp(row.approved_at || plan.approved_at)} · ID {row.approved_by || plan.approved_by}</small>}</td></tr>;
     })}</tbody></table></div>}</>)}</section>;
 }
 

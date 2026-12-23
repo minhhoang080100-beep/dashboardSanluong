@@ -699,7 +699,7 @@ class DashboardRepository:
         return query + "\nOPTION (RECOMPILE)", tuple(params)
 
     @staticmethod
-    def _scope_report_rows(fetched, production_scope):
+    def _scope_report_rows(fetched, production_scope, *, unclassified=None):
         """Join by source identity once; never multiply facts or infer a berth."""
         validate_production_scope(production_scope)
         assignments = {}
@@ -724,15 +724,40 @@ class DashboardRepository:
                                            _berth_evidence({}, "unclassified"))
                 if evidence["production_scope"] == production_scope:
                     selected.append({**row, **evidence})
+                elif (unclassified is not None and row["kind"] == "fact"
+                      and evidence["production_scope"] == "unclassified"):
+                    unclassified.append(row)
         return selected
+
+    def _read_scoped_period(self, query, params, production_scope, start, end):
+        # Use the same read and terminal selection for the warning and reported
+        # totals. Never leak pending receipts into an attributed snapshot.
+        pending = []
+        rows = self._scope_report_rows(self._execute_query(query, params), production_scope,
+                                       unclassified=pending)
+        count = affected = 0
+        for row in pending:
+            day = _voyage_calendar_day(row["operation_day"])
+            if day is None:
+                raise DatabaseQueryError()
+            if not start <= day <= end:
+                continue
+            count += 1
+            fact = _normalise_fact(row.copy())
+            # Missing or non-mass weights may affect progress. Only known
+            # zero-work entries and unused size slots can safely be ignored.
+            if not fact["empty_container_count"] and (fact["tonnage"] != 0 or fact.get("zero_weight_positive_count")):
+                affected += 1
+        return rows, {"unclassified_rows": count, "unclassified_tonnage_rows": affected}
 
     def read_plan_report(self, start_date, end_date, terminal, *, production_scope):
         """Use the same berth selection and aggregation, without prior-period facts or drill-downs."""
         start, end = date_range(start_date, end_date, terminal)
         query, params = self._report_query(start, end + timedelta(days=1), terminal, production_scope=production_scope)
-        fetched = self._scope_report_rows(self._execute_query(query, params), production_scope)
+        fetched, pending = self._read_scoped_period(query, params, production_scope, start, end)
         report = self._dashboard_from_rows(fetched, start, end, terminal, production_scope=production_scope,
                                            comparison_available=False)
+        report["meta"].update(pending)
         report["meta"]["source_read_at"] = datetime.now(timezone.utc).isoformat()
         return {key: report[key] for key in ("meta", "overview", "daily_history")}
 
@@ -742,8 +767,9 @@ class DashboardRepository:
         previous = comparison_period(start, end, comparison)
         query, params = self._report_query(previous['start_date'], end + timedelta(days=1), terminal, production_scope=production_scope,
                                            current_start=start, previous_end=previous['end_date'])
-        fetched = self._scope_report_rows(self._execute_query(query, params), production_scope)
+        fetched, pending = self._read_scoped_period(query, params, production_scope, start, end)
         report = self._dashboard_from_rows(fetched, start, end, terminal, production_scope=production_scope, comparison=comparison)
+        report["meta"].update(pending)
         current = [row for row in fetched if row["kind"] == "fact" and start <= row["operation_day"] <= end]
         return {"report": report, "rows": current}
 
@@ -935,6 +961,7 @@ class DashboardRepository:
                 "berth_rule_version": BERTH_RULE_VERSION,
                 "previous_period": {**previous_period, "start_date": previous_start.isoformat(), "end_date": previous_end.isoformat(), "record_count": prev["record_count"], "metric_coverage": previous_coverage},
                 "review": review,
+                "negative_tonnage_rows": sum(row["tonnage"] is not None and row["tonnage"] < 0 for row in current),
                 "sources": source_meta,
                 "metric_coverage": metric_coverage,
                 "unassigned_voyage_totals": _panel_values(_aggregate([row for row in current if row["vessel_id"] is None])),

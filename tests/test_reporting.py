@@ -112,6 +112,45 @@ def mixed():
             fact(10, day=11, weight="4"), fact(11, day=10, weight="9")]
 
 
+def test_only_unknown_teu_candidates_are_visible_and_never_treated_as_zero():
+    row = fact(1, cargo="Khác", quantity="1", weight=None)
+    row["quantity_unit"] = "CONT"
+    repo = StubRepository([row, fact(2, cargo="Hàng rời")])
+    service = ReportingService(repo)
+    report = service.get_report("2026-09-12", "2026-09-12", "all")
+    detail = service.drilldown(report["meta"]["report_id"], metric="teu")
+    assert detail["operations"]["total"] == 1
+    assert detail["summary"]["teu"] is None and detail["summary"]["teu_status"] == "unavailable"
+
+
+def test_unclassified_receipts_counted_separately_for_current_period_and_authorized_site():
+    repo = StubRepository([
+        fact(1, weight="80"), fact(2, voyage=None, weight="30"), fact(3, voyage=None, weight=None),
+        fact(4, voyage=None, weight="0"), fact(5, voyage=None, cargo="20F", quantity="0", weight=None),
+        fact(6, voyage=None, weight="1", day=11), fact(7, voyage=None, terminal="ben_thuy"),
+        fact(8, weight="-5"), fact(9, voyage="103", production_scope="vietsun"),
+    ])
+    service = ReportingService(repo)
+    filters = dict(start_date="2026-09-12", end_date="2026-09-12", terminal="cua_lo")
+    main = service.get_report(**filters)
+    monitor = service.get_plan_report(**filters, production_scope="nghe_tinh")
+    assert len(repo.calls) == 2
+    for report in (main, monitor):
+        assert report["meta"]["unclassified_rows"] == 4
+        assert report["meta"]["unclassified_tonnage_rows"] == 2
+        assert report["meta"]["negative_tonnage_rows"] == 1
+        assert report["overview"]["total_tonnage"] == 75
+    exported = service.export_drilldown(main["meta"]["report_id"])
+    assert exported["report"]["meta"]["unclassified_rows"] == 4
+    assert {r["id"] for r in exported["operations"]} == {"1", "8"}
+    pending = service.get_report(**filters, production_scope="unclassified")
+    assert pending["meta"]["unclassified_rows"] == 0
+    assert pending["overview"]["record_count"] == 4
+    assert pending["overview"]["total_tonnage"] == 30
+    assert len(repo.calls) == 3
+
+
+
 def report(service, **kwargs):
     return service.get_report("2026-09-11", "2026-09-12", "all", **kwargs)
 

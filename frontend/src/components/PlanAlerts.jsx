@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bell, Check, ChevronRight, RefreshCw, Settings2, X } from 'lucide-react';
 import { TERMINALS, formatDate, formatNumber, formatTimestamp, todayInVietnam } from '../dashboard-data';
+import { formatPlanRate as rate } from '../plan-rate.js';
 import './PlanAlerts.css';
 
 const STATUS = { open: 'Chờ tiếp nhận', acknowledged: 'Đã tiếp nhận', planned: 'Đã có phương án', resolved: 'Đã đóng' };
@@ -11,9 +12,6 @@ const FILTERS = {
   'Đang mở': active, 'Chưa đọc': (item) => item.unread, 'Tất cả': () => true, 'Đã đóng': (item) => item.status === 'resolved',
 };
 const tons = (value) => Number.isFinite(value) ? formatNumber(value) + ' tấn' : '—';
-// A displayed percentage must not round up across a threshold or turn a shortfall into 100%.
-const percentFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2, roundingMode: 'trunc' });
-const rate = (value) => Number.isFinite(value) ? percentFormat.format(value) + '%' : '—';
 const refOf = ({ id, version }) => ({ id, version });
 const errorText = (error) => error?.message || (typeof error === 'string' && error) || 'Chưa thể cập nhật cảnh báo. Vui lòng thử lại.';
 
@@ -81,6 +79,7 @@ function Details({ item }) {
     <div className="pa-flex"><Badge item={item} /><h3>{subject(item)}</h3><span className="pa-state">{STATUS[item.status]}</span></div>
     <p>{item.reason}</p>
     {item.kind === 'data' && <p className="pa-muted">Chưa đánh giá mức độ chậm tiến độ.{item.missing_days > 0 && ' Cần kiểm tra ' + item.missing_days + ' ngày dữ liệu.'}</p>}
+    {item.production_paused && <p className="pa-muted">Đang giữ phản hồi của mốc sản lượng trước khi gián đoạn. Phương án kiểm tra dữ liệu được theo dõi riêng.</p>}
     {item.kind !== 'data' && item.milestone_date && <>
       <h4>Mốc lũy kế ngày {formatDate(item.milestone_date)}</h4>
       <dl className="pa-metrics">
@@ -103,6 +102,7 @@ function Details({ item }) {
     {active(item) && <div className="pa-notice">
       {recipient && !namedInReason && <p>Thông báo đến <strong>{recipient}</strong>.</p>}
       {item.escalation_reason && <p>{item.escalation_reason}</p>}
+      {item.remedy_due && <p>Hạn khắc phục <strong>{formatDate(item.remedy_due)}</strong></p>}
       {item.response_due && item.status !== 'planned' && <p>{item.escalation >= 2 ? 'Hạn lập phương án' : 'Hạn phản hồi'} <strong>{formatTimestamp(item.response_due)}</strong></p>}
     </div>}
   </div>;
@@ -125,7 +125,8 @@ function History({ history = [] }) {
 }
 
 function ResponseForm({ item, disabled, run }) {
-  const previous = item.status === 'planned' && item.history?.find((entry) => entry.action === 'plan');
+  const previous = item.status === 'planned' && (item.current_plan
+    ?? item.history?.find((entry) => entry.action === 'plan' && (!entry.kind || entry.kind === item.kind)));
   const [draftVersion, setDraftVersion] = useState(null);
   const stale = draftVersion != null && draftVersion !== item.version;
   const today = todayInVietnam();
@@ -327,7 +328,9 @@ export function AlertCenter({ data, error, busy, initialId, onClose, onReload, o
             <AlertList data={data} filter={filter} setFilter={setFilter} onOpen={navigate} />
           </> : item ? <>
             <Details item={item} />
-            {active(item) && item.can_respond && <ResponseForm key={item.id} item={item} disabled={disabled} run={run} />}
+            {active(item) && item.can_respond && <ResponseForm
+              key={[item.id, item.kind, item.kind === 'data' ? item.reason : item.level].join('/')}
+              item={item} disabled={disabled} run={run} />}
             <History history={item.history} />
           </> : <p className="pa-empty">Cảnh báo này không còn trong danh sách.</p>}
     </div>

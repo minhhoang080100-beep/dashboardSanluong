@@ -9,11 +9,11 @@ from fastapi.routing import APIRoute
 from pydantic import Field, model_validator
 
 if __package__:
-    from . import business_specs as specs
+    from . import business_specs as specs, business_year as archive, business_refresh as refresh
     from . import business_adjustments as adjustments
     from .business_data import load_report, report_digest
     from .business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
-                                   read_invoice_period, historical_report, history_options, partial_archive)
+                                   read_invoice_period, history_options, partial_archive)
     from .bravo.invoices import matching_lines, review_group
     from .bravo.source import document_key
     from .business_export import export_report, quarter_available
@@ -21,11 +21,11 @@ if __package__:
     from .control_store import ControlError, require_admin, require_scope
     from .control_api import InputModel, business_reader, get_store, require_user
 else:
-    import business_specs as specs
+    import business_specs as specs, business_year as archive, business_refresh as refresh
     import business_adjustments as adjustments
     from business_data import load_report, report_digest
     from business_refresh import (dashboard_report, refresh_if_due, can_lookup_invoices,
-                                  read_invoice_period, historical_report, history_options, partial_archive)
+                                  read_invoice_period, history_options, partial_archive)
     from bravo.invoices import matching_lines, review_group
     from bravo.source import document_key
     from business_export import export_report, quarter_available
@@ -94,7 +94,17 @@ class _InvoiceRoute(APIRoute):
         return handler
 
 
+class YearChange(ReportInput):
+    year: int = Field(strict=True, ge=1900, le=9999)
+    action: Literal["reopen", "refresh", "close"]
+    reason: str = Field(min_length=1, max_length=300, repr=False)
+    revision: int = Field(strict=True, ge=0, le=2**63-1)
+    spec_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class SpecPeriod(ReportInput):
+    year: int | None = Field(default=None, strict=True, ge=1900, le=9999)
+    archive_revision: int | None = Field(default=None, strict=True, ge=1, le=2**63-1)
     month: int = Field(default=0, strict=True, ge=0, le=12)
     mode: Literal["posted", "issued"] = "posted"
 
@@ -168,10 +178,10 @@ def _manager(user=Depends(require_user)):
     return user
 
 
-def _current(report_id, year=None):
+def _current(report_id, year=None, store=None):
     report = dashboard_report(load_report())
     if year is not None and year != report["year"]:
-        report = historical_report(year, report["year"])
+        report, _ = archive.get(store, year, report["year"])
     if report["report_id"] != report_id:
         raise ControlError(409, "BUSINESS_REPORT_CHANGED",
                            "Dữ liệu nguồn đã thay đổi. Tải lại báo cáo trước khi tiếp tục.")
@@ -204,26 +214,38 @@ def business_report(year: int | None = Query(default=None, ge=1900, le=9999), us
         raise ControlError(503, "BUSINESS_REPORT_MISSING", "Chưa có dữ liệu báo cáo kinh doanh.")
     active_year = data["year"]
     historical = year is not None and year < active_year
+    year_state = None
     if historical:
-        data, refresh_status = historical_report(year, active_year, allow_read=True), "archive"
+        data, year_state = archive.get(store, year, active_year, admin=user["role"] == "admin", allow_read=True)
+        refresh_status = "archive"
     report = dashboard_report(data)
     if year is not None and year != report["year"]:
         raise ControlError(404, "BUSINESS_YEAR_MISSING", f"Chưa có dữ liệu Bravo năm {year}.")
     key = report["report_id"]
     manage = not historical and user["role"] == "admin"
+    editable = not historical or (year_state["open"] and refresh._history_enabled(refresh.report_path()))
     scope = tuple(_month_keys(report).values())
     changes = ([dict(item, report_id=key) for item in adjustments.list_adjustments(store, user, scope)] if manage
                else [dict(item, status="approved") for item in adjustments.approved_amounts(store, scope)])
     public, revision = specs.project(store, report)
     return {"report": public, "can_manage": manage, "adjustments": changes,
-            "can_edit_specs": not historical and specs.editor(user), "spec_revision": revision,
-            "spec_ready": not historical and "spec_index" in report and can_lookup_invoices(report),
-            "confirmation_ready": not historical and specs.confirmation_ready(report) and can_lookup_invoices(report),
+            "can_edit_specs": editable and specs.editor(user), "spec_revision": revision,
+            "spec_ready": editable and "spec_index" in report and can_lookup_invoices(report),
+            "confirmation_ready": editable and specs.confirmation_ready(report) and can_lookup_invoices(report),
+            "year_state": year_state, "refresh_due_at": None if historical else refresh.next_refresh(report),
             "goods_catalog": goods_catalog(report),
             "can_lookup_invoices": manage and can_lookup_invoices(report),
             "refresh_status": refresh_status, "historical": historical,
             "archive_incomplete": historical and partial_archive(report),
             **history_options(active_year)}
+
+
+def change_year(body: YearChange, response: Response, user=Depends(_manager), store=Depends(get_store)):
+    response.headers["Cache-Control"] = "no-store"
+    return archive.change(store, user, body)
+
+
+router.add_api_route("/archive", change_year, methods=["POST"], route_class_override=_InvoiceRoute)
 
 
 def _invoice_page(body, rows):
@@ -295,7 +317,9 @@ def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manag
         result = _invoice_page(body, rows)
         _current(body.report_id)
         return result
-    except ControlError:
+    except ControlError as exc:
+        if exc.code == "BUSINESS_REPORT_CHANGED":
+            refresh.request_refresh(body.report_id)
         raise
     except Exception:
         raise ControlError(503, "INVOICE_LOOKUP_UNAVAILABLE",
@@ -307,26 +331,43 @@ def search_invoices(body: InvoiceSearch, response: Response, user=Depends(_manag
 router.add_api_route("/invoices/search", search_invoices, methods=["POST"], route_class_override=_InvoiceRoute)
 
 
+def _spec_report(body, store):
+    if body.archive_revision is not None or body.year is not None:
+        return archive.require_open(store, body.year, body.archive_revision, body.report_id)
+    return _current(body.report_id)
+
+
 def _spec_request(body, response, user, store):
     response.headers["Cache-Control"] = "no-store"
     if not _lookup_slot.acquire(blocking=False):
         raise ControlError(429, "INVOICE_LOOKUP_BUSY", "Đang tra cứu Bravo. Vui lòng thử lại sau ít giây.")
     try:
-        report = _current(body.report_id)
+        report = _spec_report(body, store)
         try:
             rows = read_invoice_period(report, body.month, spec_details=True)
             filters = body if isinstance(body, SpecSearch) else body.view
             verified = specs.verified_rows(report, rows, body.month, body.mode,
                                            queue=filters.queue if filters else "spec")
-        except ControlError:
+        except ControlError as exc:
+            if exc.code in {"BUSINESS_REPORT_CHANGED", "GOODS_SPEC_CHANGED"}:
+                if body.archive_revision is not None:
+                    raise ControlError(409, "BUSINESS_ARCHIVE_OUTDATED",
+                                       "Bravo có thay đổi. Liên hệ quản trị viên để cập nhật hóa đơn năm này.") from None
+                refresh.request_refresh(body.report_id)
             raise
         except Exception:
             raise ControlError(503, "INVOICE_LOOKUP_UNAVAILABLE",
                                "Chưa kiểm tra được chi tiết từ Bravo. Vui lòng thử lại.") from None
-        _current(body.report_id)
         if isinstance(body, SpecSearch):
+            _spec_report(body, store)
             return specs.page(store, user, report["year"], verified, body, _PAGE_SIZE, body.spec_revision)
-        saved = specs.save(store, user, report["year"], verified, body)
+        # Serialize the final check and write with both active rollover and archive close.
+        try:
+            with refresh.report_lock(refresh.report_path()):
+                _spec_report(body, store)
+                saved = specs.save(store, user, report["year"], verified, body)
+        except refresh.RefreshError:
+            raise ControlError(409, "BUSINESS_REPORT_BUSY", "Đang cập nhật Bravo. Vui lòng thử lại.") from None
         public, revision = specs.project(store, report)
         # Reuse this request's verified rows for the next page, avoiding another annual SQL read.
         result = specs.page(store, user, report["year"], verified, body.view, _PAGE_SIZE) if body.view else None
@@ -356,7 +397,7 @@ def export_business(report_id: str = Query(pattern=r"^[a-f0-9]{64}$"),
                     spec_revision: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
                     store=Depends(get_store)):
     """Export exactly the source data being viewed, without a second SQL read."""
-    report = _current(report_id, year)
+    report = _current(report_id, year, store)
     if quarter and (month or not quarter_available(report, quarter)):
         raise ControlError(422, "BUSINESS_INVALID_PERIOD", "Chọn một quý có dữ liệu, không kèm bộ lọc tháng.")
     if month and month not in {m["month"] for m in report["months"]}:

@@ -204,6 +204,8 @@ export function formatTimestamp(value) {
 export function validateDashboard(data, filters) {
   const fail = () => { throw new Error('Dữ liệu trả về chưa đúng cấu trúc báo cáo. Vui lòng thử lại hoặc liên hệ bộ phận CNTT.'); };
   if (!data || !data.overview || !data.meta || !['ok', 'empty'].includes(data.meta.status)) fail();
+  if (data.meta.unclassified_rows !== undefined &&
+      (!Number.isSafeInteger(data.meta.unclassified_rows) || data.meta.unclassified_rows < 0)) fail();
   for (const [key, statusKey] of [['total_tonnage', 'tonnage_status'], ['total_teu', 'teu_status']]) {
     if (!isNumber(data.overview[key]) && !(data.overview[key] === null && data.overview[statusKey] === 'unavailable')) fail();
     if (data.overview[statusKey] !== undefined && !['ready', 'partial', 'unavailable', 'empty'].includes(data.overview[statusKey])) fail();
@@ -319,6 +321,7 @@ export function dashboardCsv(data) {
     ['Từ ngày', meta.filters.start_date, 'Đến ngày', meta.filters.end_date, 'Phạm vi', TERMINALS[meta.filters.terminal]],
     ['Phạm vi sản lượng', productionScopeLabel(meta.filters.production_scope), 'Mã phạm vi', meta.filters.production_scope],
     ['Quy tắc phân loại chuyến', meta.berth_rule_version, 'Cầu ban đầu quyết định phạm vi của toàn chuyến'],
+    ...(meta.unclassified_rows > 0 ? [['Phiếu chưa xác định cầu ngoài báo cáo', meta.unclassified_rows, 'Phiếu']] : []),
     ...(meta.source_read_at ? [['Đọc nguồn lúc (giờ Việt Nam)', formatTimestamp(meta.source_read_at)]] : []),
     ['Tổng hợp lúc (giờ Việt Nam)', formatTimestamp(meta.generated_at)],
     ['Kỳ so sánh', COMPARISONS[comparisonMode(meta.filters)], 'Từ ngày', meta.previous_period?.start_date, 'Đến ngày', meta.previous_period?.end_date],

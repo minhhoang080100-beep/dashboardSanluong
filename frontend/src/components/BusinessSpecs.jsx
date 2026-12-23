@@ -220,7 +220,7 @@ function History({line}) {
   </details>;
 }
 
-export default function BusinessSpecs({ctx, ready, busy, onClose, onSave, onForbidden, queue='spec'}) {
+export default function BusinessSpecs({ctx, archiveRevision, ready, busy, onClose, onSave, onForbidden, queue='spec'}) {
   const missing=queue==='missing';
   const [filters, setFilters] = useState({
     source:'',number:'',review_group:'all',services:'',line_ref:'',
@@ -238,7 +238,8 @@ export default function BusinessSpecs({ctx, ready, busy, onClose, onSave, onForb
   const disabled = busy || loading;
   const sources = [...new Set(ctx.goodsPaths.items.filter((item)=>item.source && (item.group==='Chờ xác nhận'
     || ctx.months.some((m)=>Object.hasOwn(m[ctx.mode].goods_splits || {},item.source)))).map((item)=>item.source))];
-  const scope = {report_id:ctx.report.report_id,month:Number(ctx.period),mode:ctx.mode};
+  const scope = {report_id:ctx.report.report_id,month:Number(ctx.period),mode:ctx.mode,
+    ...(ctx.historical ? {year:ctx.report.year,archive_revision:archiveRevision} : {})};
   useEffect(()=>()=>active.current?.abort(),[]);
   function update(field) {
     return {value:filters[field],disabled,onChange:(e)=>{

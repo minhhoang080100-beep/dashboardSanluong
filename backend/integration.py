@@ -40,13 +40,14 @@ def report_scope(service, user, report_id):
 
 def selection(day: date | None = None, terminal: Terminal | None = None,
               production_scope: ProductionScope | None = None,
+              metric: Literal['teu'] | None = None,
               cargo: str | None = Query(default=None, max_length=250),
               customer_id: str | None = Query(default=None, max_length=128),
               customer_terminal: Literal['cua_lo', 'ben_thuy'] | None = None,
               voyage_id: str | None = Query(default=None, max_length=128),
               issue: Literal['all', 'missing_weight', 'unknown_unit', 'negative'] = 'all',
               operation_filter: Literal['all', 'with_values', 'missing_weight'] = 'all'):
-    return dict(day=day, terminal=terminal, production_scope=production_scope, cargo=cargo, customer_id=customer_id,
+    return dict(day=day, terminal=terminal, production_scope=production_scope, metric=metric, cargo=cargo, customer_id=customer_id,
                 customer_terminal=customer_terminal, voyage_id=voyage_id, issue=issue,
                 operation_filter=operation_filter)
 
@@ -85,7 +86,7 @@ def export_report(report_id: str, chosen: dict = Depends(selection), user: dict 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     if (chosen['issue'] == 'all' and chosen['operation_filter'] == 'all'
-            and not any(chosen.get(field) is not None for field in ['day', 'cargo', 'customer_id', 'customer_terminal', 'voyage_id'])):
+            and not any(chosen.get(field) is not None for field in ['day', 'cargo', 'metric', 'customer_id', 'customer_terminal', 'voyage_id'])):
         exported['report']['throughput_progress'] = store.throughput_progress(user, exported['report'])
     return workbook_response(report_workbook(exported['report'], exported['operations'], shifts=exported['shifts']), 'chi-tiet-san-luong.xlsx')
 

@@ -1,6 +1,7 @@
 import { BERTH_RULE_VERSION } from './production-scope.js';
 import { isoWeekValue, weekDates } from './dashboard-data.js';
 import { validMilestonePace } from './plan-milestones.js';
+import { planRate } from './plan-rate.js';
 
 export const PROGRESS_BANDS = [
   { upper: 20, label: 'Dưới 20%', color: '#aa6c60', name: 'red' },
@@ -66,19 +67,11 @@ export function progressPeriodOptions(value) {
 export function completionView(item) {
   const calculable = ['ready', 'empty', 'partial'].includes(item?.actual_status)
     && number(item.actual) && item.actual >= 0 && number(item.target) && item.target > 0;
-  const provisional = calculable && item?.actual_status === 'partial';
+  const provisional = calculable && (item.actual_status === 'partial' || item.provisional === true);
   if (!calculable) return { percent: null, width: 0, band: null, provisional, achieved: false };
-  // Keep the exact percentage for threshold selection: 19.96 must stay below
-  // 20, and 99.96 must not be announced as achieved after display rounding.
-  const rawPercent = item.actual / item.target * 100;
-  // Decimal source values can land a few binary ULPs below an exact threshold
-  // (0.565 / 2.825 yields 19.999999999999996 in JS). Snap only floating-point
-  // noise, never a business rounding step such as 19.96 -> 20.
-  const threshold = [20, 40, 60, 80, 100].find((boundary) =>
-    Math.abs(rawPercent - boundary) <= Number.EPSILON * Math.max(1, rawPercent) * 8);
-  const percent = threshold ?? rawPercent;
+  const percent = planRate(item.actual, item.target);
   return { percent, width: Math.min(100, percent), band: PROGRESS_BANDS.find((band) => percent < band.upper),
-    provisional, achieved: !provisional && percent >= 100 };
+    provisional, achieved: !provisional && item.actual >= item.target };
 }
 
 export function progressPeriodLabel(item) {

@@ -41,7 +41,16 @@ def backup_health(state_path=None, *, now=None):
         result['restore_verified'] = data.get('restore_verified') is True
         result['offsite_verified'] = data.get('offsite_verified') is True
         if data.get('last_error'):
-            result.update(status='failed', message='Lần sao lưu gần nhất thất bại. Kiểm tra tác vụ sao lưu trên máy tính lưu bản sao.')
+            reason = {
+                'backup_transport': 'Máy sao lưu chưa tải được bản sao. Kiểm tra kết nối Railway và phiên đăng nhập trên máy.',
+                'backup_transfer': 'Nội dung tải về chưa được xác minh. Kiểm tra đường truyền rồi sao lưu lại.',
+                'backup_restore': 'Kiểm tra khôi phục thất bại. Giữ lại bản đã xác minh trước đó.',
+                'backup_bravo': 'Chưa xác minh được các bản lưu Bravo đi cùng dữ liệu quản trị.',
+                'backup_manifest': 'Không cập nhật được danh sách bản sao trên máy tính.',
+                'backup_storage': 'Không ghi được bản sao. Kiểm tra dung lượng và quyền ghi trên máy tính.',
+                'backup_receipt': 'Đã kiểm tra khôi phục trên máy tính nhưng gặp lỗi khi cập nhật trạng thái máy chủ.',
+            }.get(data['last_error'], 'Lần sao lưu gần nhất thất bại. Kiểm tra tác vụ sao lưu trên máy tính lưu bản sao.')
+            result.update(status='failed', message=reason)
         elif not result['last_success_at']:
             result.update(status='never_run', message='Chưa có bản sao đã kiểm tra khôi phục.')
         elif not result['restore_verified'] or not result['offsite_verified']:

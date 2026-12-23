@@ -401,8 +401,9 @@ def test_read_report_filters_before_aggregation_and_snapshot_rows(monkeypatch):
                berth_row("cua_lo", "1"), berth_row("ben_thuy", "1", "nghe_tinh")]
     monkeypatch.setattr(repo, "_execute_query", lambda *_: fetched)
     seen = []
-    monkeypatch.setattr(repo, "_dashboard_from_rows", lambda rows, *_args, **_kwargs: seen.extend(rows) or {})
+    monkeypatch.setattr(repo, "_dashboard_from_rows", lambda rows, *_args, **_kwargs: seen.extend(rows) or {"meta": {}})
     result = repo.read_report("2026-09-15", "2026-09-15", production_scope="vietsun")
+    assert result["report"]["meta"]["unclassified_rows"] == 0
     assert [row["id"] for row in seen] == ["selected"]
     assert result["rows"] == seen
     assert seen[0]["production_scope"] == "vietsun"

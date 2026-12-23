@@ -294,6 +294,16 @@ test('production scope and initial berth version must match even when dates and 
   assert.equal(dashboardResourceView(old, { ...filters, production_scope: 'vietsun' }).status, 'loading');
 });
 
+test('pending berth counts remain separate in exports and reject malformed values', () => {
+  const data = fixture();
+  data.meta.unclassified_rows = 3;
+  assert.match(dashboardCsv(validateDashboard(data, filters)), /"Phiếu chưa xác định cầu ngoài báo cáo","3","Phiếu"/);
+  for (const count of ['3', 4.5, null, -1]) {
+    data.meta.unclassified_rows = count;
+    assert.throws(() => validateDashboard(data, filters));
+  }
+});
+
 test('Vietsun and unclassified scope requests accept only the selected scoped response', async () => {
   for (const scope of ['vietsun', 'unclassified']) {
     const selected = { ...filters, production_scope: scope };

@@ -126,6 +126,9 @@ def test_test_plan_cannot_trigger_real_production_or_data_alerts(ref):
     lambda r, i: i.update(provisional=True),
     lambda r, i: r["meta"].update(status="stale"),
     lambda r, i: r["meta"].update(review={"counts": {"over_dwt": 1}}),
+    lambda r, i: r["meta"].update(unclassified_tonnage_rows=1),
+    lambda r, i: r["meta"].update(negative_tonnage_rows=1),
+    lambda r, i: r["meta"].update(review={"counts": {"negative": 1}}),
     lambda r, i: r["meta"].update(review={"counts": {"zero_weight": 1}}),
     lambda r, i: r["meta"].update(metric_coverage={"tonnage": {"status": "partial"}}),
     lambda r, i: r["meta"].update(metric_coverage={"tonnage": {"missing_weight_rows": 1}}),
@@ -173,3 +176,9 @@ def test_closed_day_zero_is_distinct_from_missing_data():
     report["daily_history"] = []
     result = evaluate(report, item, through=START)
     assert result["level"] == 0 and result["missing_days"] == 1 and result["actual"] is None
+
+
+def test_only_negative_quantity_not_a_negative_tonne():
+    report, item = fixture([99])
+    report["meta"].update(negative_tonnage_rows=0, review={"counts": {"negative": 1}})
+    assert evaluate(report, item, through=START)["level"] == 1

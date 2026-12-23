@@ -104,6 +104,41 @@ def can_lookup_invoices(report):
         os.getenv(key, "").strip() for key in ("BRAVO_SERVER", "BRAVO_USER", "BRAVO_PASSWORD"))
 
 
+def request_refresh(report_id):
+    """Expire only the active version whose detail no longer agrees with the totals."""
+    path = report_path()
+    try:
+        if _history_enabled(path):
+            current = _existing()
+            if current and dashboard_report(current)["report_id"] == report_id:
+                save(path.with_suffix(".stale"), report_id)
+    except (ControlError, OSError):
+        _log.warning("Could not expire mismatched Bravo snapshot")
+
+
+def _stale(path, base):
+    marker = path.with_suffix(".stale")
+    if marker.is_symlink():
+        return False
+    try:
+        with marker.open("rb") as stream:
+            return stream.read(65) == base["report_id"].encode("ascii")
+    except FileNotFoundError:
+        return False
+
+
+def next_refresh(report):
+    """Next eligible source check. An idle service can run it later."""
+    try:
+        minutes = int(os.getenv("DASHBOARD_BRAVO_REFRESH_MINUTES", "0"))
+        if 5 <= minutes <= 1440 and "asOf" in report:
+            last = datetime.strptime(report["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
+            return (last + timedelta(minutes=minutes)).isoformat()
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def read_invoice_period(report, month, *, document_number="", document_serial="", spec_details=False):
     """Verify the requested period against the exact report without writing a new snapshot."""
     selected = [m for m in report["months"] if not month or m["month"] == month]
@@ -176,7 +211,7 @@ def refresh_if_due(base):
             return base, "failed"
         if base and base["year"] == now.year and _current_format(base) and confirmation_ready(base):
             last = datetime.strptime(base["asOf"], TIME_FORMAT).replace(tzinfo=VIETNAM)
-            if last <= now < last + timedelta(minutes=interval):
+            if last <= now < last + timedelta(minutes=interval) and not _stale(path, base):
                 return base, "current"
         retry, status = _retry_after.get(path, (0, None))
         if time.monotonic() < retry:
@@ -197,9 +232,18 @@ def refresh_if_due(base):
             # snapshot of the previous year. Never overwrite an existing archive.
             if current and (not _current_format(current) or current["year"] != now.year):
                 archive = path.with_name(f"{path.stem}.{current['year']}.{current['report_id']}.json")
-                if not archive.exists() and not archive.is_symlink():
-                    save(archive, path.read_text(encoding="utf-8-sig"))
+                if archive.is_symlink():
+                    raise ValueError("Bản lưu năm không hợp lệ.")
+                if archive.exists():
+                    if load_report(archive)["report_id"] != current["report_id"]:
+                        raise ValueError("Mã bản lưu không khớp với dữ liệu.")
+                else:
+                    save(archive, path.read_text(encoding="utf-8-sig"), replace=False)
             save(path, payload)
+            try:
+                path.with_suffix(".stale").unlink(missing_ok=True)
+            except OSError:
+                _log.warning("Could not clear Bravo refresh marker")
             _retry_after.pop(path, None)
             return load_report(), "updated"
     except RefreshError:
@@ -258,6 +302,19 @@ def partial_archive(report):
     return len(report["months"]) < 12 or datetime.strptime(report["asOf"], TIME_FORMAT).year <= report["year"]
 
 
+def read_prior_year(year, now):
+    rows = read_sales(year, 12, first_month=1, unattended=True,
+                      trust_certificate=_trust_bravo_certificate(), timeout_seconds=18)
+    data = _aggregate_sales(rows, year, 1, 12, now.strftime(TIME_FORMAT))
+    if not data:
+        raise ControlError(404, "BUSINESS_YEAR_MISSING", f"Chưa có dữ liệu Bravo năm {year}.")
+    if len(data["months"]) != 12:
+        raise ControlError(409, "BUSINESS_YEAR_INCOMPLETE",
+                           f"Bravo chưa có đủ 12 tháng năm {year}. Chưa lưu báo cáo năm.")
+    data["spec_index"] = build_index(rows)
+    return data
+
+
 def historical_report(year, active_year, *, allow_read=False):
     """Read an immutable aggregate. Never refresh, replace or downgrade the active year."""
     path = report_path()
@@ -278,15 +335,7 @@ def historical_report(year, active_year, *, allow_read=False):
             saved = _archived_report(path, year)
             if saved and not partial_archive(saved):
                 return saved
-            rows = read_sales(year, 12, first_month=1, unattended=True,
-                              trust_certificate=_trust_bravo_certificate(), timeout_seconds=18)
-            data = _aggregate_sales(rows, year, 1, 12, now.strftime(TIME_FORMAT))
-            if not data:
-                raise missing
-            if len(data["months"]) != 12:
-                raise ControlError(409, "BUSINESS_YEAR_INCOMPLETE",
-                                   f"Bravo chưa có đủ 12 tháng năm {year}. Chưa lưu báo cáo năm.")
-            data["spec_index"] = build_index(rows)
+            data = read_prior_year(year, now)
             if saved and any(new["posted"][k] < old["posted"][k]
                              for old, new in zip(saved["months"], data["months"]) for k in ("docs", "lines")):
                 # Keep a longer prior snapshot visible until the source reduction is verified.
@@ -299,7 +348,7 @@ def historical_report(year, active_year, *, allow_read=False):
             archive = path.with_name(f"{path.stem}.{year}.{key}.full.json")
             if archive.exists() or archive.is_symlink():
                 raise RefreshError("Archive already exists")
-            save(archive, payload)
+            save(archive, payload, replace=False)
             return load_report(archive)
     except ControlError:
         if saved:

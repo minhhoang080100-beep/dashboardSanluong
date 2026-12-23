@@ -111,6 +111,39 @@ def test_snapshot_drilldown_excel_and_voyage_totals_match_original_source_read(a
     assert len(repo.calls) == 1
 
 
+def test_teu_detail_and_excel_include_uncertain_manifest_without_changing_cargo(api):
+    client, _, repo, _, admin, viewer = api
+    unknown = fact(2, cargo='Khác', quantity='250', weight='250')
+    unknown.update(manifest_cargo_name='Container', quantity_unit='CAI')
+    repo.rows = [fact(1, cargo='20F', quantity='2'), unknown, fact(3, cargo='Khác', quantity='3'),
+                 fact(4, cargo='40E', quantity='1', terminal='ben_thuy')]
+    report = get_report(api, terminal='cua_lo', viewer=True)
+    assert report['overview']['total_teu'] == 2
+    assert report['overview']['teu_status'] == 'partial'
+    path = f"/api/reports/{report['meta']['report_id']}"
+    result = client.get(path + '/operations?metric=teu', headers=viewer)
+    assert result.status_code == 200
+    detail = result.json()
+    assert detail['filters']['metric'] == 'teu'
+    assert detail['summary']['teu'] == 2 and detail['summary']['teu_status'] == 'partial'
+    candidates = {r['id']: r for r in detail['operations']['rows']}
+    assert set(candidates) == {'1', '2'}
+    assert candidates['2']['cargo_group'] == 'Khác'
+    assert candidates['2']['teu'] is None and 'unknown_size' in candidates['2']['review_issues']
+    grouped = client.get(path + '/operations', params={'cargo': 'Hàng container'}, headers=viewer).json()
+    assert [r['id'] for r in grouped['operations']['rows']] == ['1']
+    assert client.get(path + '/operations?metric=bad', headers=viewer).status_code == 422
+    assert client.get(path + '/operations?metric=teu&terminal=ben_thuy', headers=viewer).status_code == 403
+    exported = client.get(path + '/export.xlsx?metric=teu', headers=viewer)
+    assert exported.status_code == 200
+    book = load_workbook(BytesIO(exported.content))
+    summary = {row[0]: row[1] for row in book['Tổng hợp'].values}
+    assert summary['Trạng thái số liệu TEU'] == 'partial'
+    assert summary['Chỉ tiêu được chọn'].startswith('TEU')
+    assert {str(row[1]): row[15] for row in list(book['Tác nghiệp'].values)[1:]} == {'1': 2, '2': None}
+    assert len(repo.calls) == 1
+
+
 def test_closed_reports_are_trusted_immutable_and_compare_only_same_scope(api):
     client, _, repo, _, admin, viewer = api
     report = get_report(api)

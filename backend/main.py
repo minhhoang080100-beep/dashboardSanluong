@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import date
 import logging
 from time import perf_counter
@@ -14,6 +15,7 @@ if __package__:
     from .control_api import router as control_router, require_user
     from .plan_alert_api import router as plan_alert_router, lifespan as alert_lifespan
     from .business_api import router as business_router
+    from .business_monitor import lifespan as bravo_lifespan
     from .control_store import require_scope, require_admin
     from .integration import router as integration_router, get_reporting, report_scope
     from .reporting import ReportSnapshotNotFound
@@ -26,6 +28,7 @@ else:
     from control_api import router as control_router, require_user
     from plan_alert_api import router as plan_alert_router, lifespan as alert_lifespan
     from business_api import router as business_router
+    from business_monitor import lifespan as bravo_lifespan
     from control_store import require_scope, require_admin
     from integration import router as integration_router, get_reporting, report_scope
     from reporting import ReportSnapshotNotFound
@@ -34,8 +37,14 @@ else:
 
 logger = logging.getLogger(__name__)
 
+@asynccontextmanager
+async def dashboard_lifespan(application):
+    async with alert_lifespan(application), bravo_lifespan(application):
+        yield
+
+
 app = FastAPI(
-    lifespan=alert_lifespan,
+    lifespan=dashboard_lifespan,
     title="Cảng Nghệ Tĩnh - Dashboard API",
     description="Báo cáo sản xuất từ SmartTOS và SmartTOS_BenThuy; định nghĩa nghiệp vụ đang chờ đối soát.",
     version="2.0.0",

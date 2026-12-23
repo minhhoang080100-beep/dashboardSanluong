@@ -27,13 +27,20 @@ def report_lock(path):
         yield
 
 
-def save(path, content):
+def save(path, content, *, replace=True):
     path.parent.mkdir(exist_ok=True, parents=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".tmp")
     tmp = Path(handle.name)
     try:
         with handle:
             handle.write(content.encode("utf-8"))
-        os.replace(tmp, path)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if replace:
+            os.replace(tmp, path)
+        else:
+            # Publish a fully written, immutable file. Never replace a name
+            # created by a competing writer, even across process boundaries.
+            os.link(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)

@@ -191,6 +191,13 @@ test('overflow keeps real completion while visual width stops at 100%', () => {
   assert.equal(completionView({ ...item, actual: 999.999 }).achieved, false);
 });
 
+test('a review hold prevents achievement even if measured tonnage is ready', () => {
+  const view = completionView({ ...item, actual: 1200, provisional: true });
+  assert.equal(view.percent, 120);
+  assert.equal(view.provisional, true);
+  assert.equal(view.achieved, false);
+});
+
 test('partial actual can only be provisional, even above target', () => {
   const view = completionView({ ...item, actual: 1200, actual_status: 'partial' });
   assert.equal(view.percent, 120);

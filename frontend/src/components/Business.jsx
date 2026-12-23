@@ -5,6 +5,7 @@ import { todayInVietnam } from '../dashboard-data';
 import { readOnlyPreview } from '../preview/preview-mode';
 import { businessCsv, businessSelection, businessTable, invoiceCounts, formatValue as fmt, monthLabel, monthTons, selectReport, signed, sites, workbookPath } from '../business-report';
 import BusinessSpecs from './BusinessSpecs';
+import BusinessArchive from './BusinessArchive';
 import BusinessInvoices from './BusinessInvoices';
 import BusinessAdjustments from './BusinessAdjustments';
 import './Business.css';
@@ -421,7 +422,19 @@ function MonthActions({ctx, navigate, view}) {
   </div>;
 }
 
-function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy, onReload, onYear, error, onForbidden}) {
+function RefreshReminder({due}) {
+  const [ready,setReady]=useState(false);
+  useEffect(()=>{
+    const delay=Date.parse(due)-Date.now();
+    if (!Number.isFinite(delay)) return;
+    const timer=setTimeout(()=>setReady(true),Math.max(0,delay));
+    return ()=>clearTimeout(timer);
+  },[due]);
+  if (!ready) return null;
+  return <p className="biz-note" role="status">Đã đến kỳ cập nhật Bravo. Hoàn tất thao tác đang nhập rồi chọn “Tải lại” để xem bản mới nhất.</p>;
+}
+
+function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, onArchive, busy, onReload, onYear, error, onForbidden}) {
   const {report, adjustments, can_manage: manage} = snapshot;
   const [selection,setSelection] = useState(()=>initialView(snapshot,user,initialSelection));
   const allowedTabs=tabs.filter(([id])=>manage || id!=='adjustments');
@@ -430,7 +443,7 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
   const ctx=selectReport(snapshot,selection.month,mode);
   const pending=adjustments.filter((a)=>a.report_id===report.report_id && a.status==='pending' && ctx.months.some(m=>m.month===a.month)).length;
   const canLookup=manage && snapshot.can_lookup_invoices===true;
-  const specs=tab==='goods' && ctx.goodsPaths && snapshot.can_edit_specs && !snapshot.historical && !readOnlyPreview;
+  const specs=tab==='goods' && ctx.goodsPaths && snapshot.can_edit_specs && (!snapshot.historical || snapshot.year_state?.open) && !readOnlyPreview;
   const confirming=selection.view==='confirm';
   const editing=specs && !ctx.quarter && (selection.view==='specs' || confirming);
   const switchBar=useRef(null);
@@ -467,11 +480,11 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
     </div>
     <p className="biz-print-context">{ctx.name} · {modeNames[ctx.mode]} · {allowedTabs.find(([id])=>id===tab)[1]}</p>
     {error && <p className="biz-error" role="alert">{error}</p>}
-    {snapshot.historical && <p className={snapshot.archive_incomplete?'biz-warning':'biz-advice'} role="status">
-      Bản lưu năm {report.year} · Chỉ xem và xuất báo cáo. Dữ liệu đến tháng {ctx.periods.at(-1).month}, cập nhật lúc {ctx.asOf}.
-      {snapshot.archive_incomplete && ' Chưa xác nhận đủ dữ liệu đến hết năm.'}
-    </p>}
+    {snapshot.historical && <BusinessArchive key={snapshot.year_state?.revision}
+      snapshot={snapshot} busy={busy || editing} onAction={onArchive}/>}
     {(selection.unavailable || selection.month!==ctx.period) && <p className="biz-warning" role="status">Kỳ đã chọn chưa có dữ liệu Bravo. Đang xem {ctx.name}.</p>}
+    {snapshot.refresh_due_at && ['current','updated','reloaded'].includes(snapshot.refresh_status) &&
+      <RefreshReminder key={snapshot.refresh_due_at} due={snapshot.refresh_due_at}/>}
     {snapshot.refresh_status==='failed' && <p className="biz-error" role="alert">Chưa cập nhật được Bravo. Đang giữ bản gần nhất lúc {ctx.asOf}. Vui lòng thử lại sau một phút.</p>}
     {snapshot.refresh_status==='busy' && <p className="biz-note" role="status">Đang cập nhật Bravo. Hãy tải lại sau ít phút để xem kết quả.</p>}
     {snapshot.refresh_status==='year' && <p className="biz-note" role="status">Chưa có hóa đơn năm mới. Đang xem báo cáo năm {report.year}.</p>}
@@ -510,7 +523,8 @@ function Workspace({snapshot, user, initialSelection, onSave, onSaveSpecs, busy,
             <Package size={16}/>Xác nhận mặt hàng</button>}
       </div>
     </div>}
-    {editing && <BusinessSpecs key={[selection.view,ctx.period,mode,report.report_id].join(':')} ctx={ctx}
+    {editing && <BusinessSpecs key={[selection.view,ctx.period,mode,report.report_id,snapshot.year_state?.revision].join(':')} ctx={ctx}
+      archiveRevision={snapshot.year_state?.revision}
       queue={confirming?'missing':'spec'} ready={confirming?snapshot.confirmation_ready:snapshot.spec_ready}
       onClose={()=>navigate({view:'groups'})} onSave={onSaveSpecs} onForbidden={onForbidden} busy={busy}/>}
     {!specs && tab==='goods' && ctx.missingLines>0 && selection.view!=='missing' &&
@@ -575,9 +589,28 @@ export default function Business({ user, onBusy, initialSelection }) {
     setSnapshot(null);
     setError(message);
   }
+  async function archive(action,reason) {
+    const state=snapshot.year_state;
+    if (readOnlyPreview || busy || !state?.can_manage || !snapshot.historical) return;
+    setBusy(true);
+    setError('');
+    onBusy(true);
+    try {
+      const body={action,reason,year:snapshot.report.year,report_id:snapshot.report.report_id,
+        revision:state.revision,spec_revision:snapshot.spec_revision};
+      await apiRequest('/business/archive',{method:'POST',body,timeoutMs:75000});
+      await reload();
+    } catch (e) {
+      if (e.status===403) forbidden(e.message);
+      else setError(e.message);
+    } finally {
+      onBusy(false);
+      setBusy(false);
+    }
+  }
   async function saveSpecs(payload) {
     const confirming=payload.view?.queue==='missing';
-    if (readOnlyPreview || busy || !snapshot.can_edit_specs || snapshot.historical
+    if (readOnlyPreview || busy || !snapshot.can_edit_specs || (snapshot.historical && !snapshot.year_state?.open)
       || !(confirming?snapshot.confirmation_ready:snapshot.spec_ready)) throw new Error('Hiện chưa thể lưu thay đổi mặt hàng.');
     setBusy(true);
     onBusy(true);
@@ -617,7 +650,7 @@ export default function Business({ user, onBusy, initialSelection }) {
   return <div className="biz-root" aria-busy={busy}>
     {snapshot ? <Workspace key={snapshot.report.year} snapshot={snapshot} user={user} onYear={changeYear}
       initialSelection={request.choice && {year:snapshot.report.year,...request.choice}}
-      onSave={save} onSaveSpecs={saveSpecs} onReload={reload} onForbidden={forbidden} busy={busy} error={error}/> :
+      onSave={save} onSaveSpecs={saveSpecs} onArchive={archive} onReload={reload} onForbidden={forbidden} busy={busy} error={error}/> :
       error ? <div className="biz-block biz-empty" role="alert"><CircleAlert size={28}/><h2>Chưa tải được báo cáo Kinh doanh</h2>
         <p>{error}</p><button type="button" onClick={reload}>Thử lại</button>
         {request.year && <button type="button" onClick={()=>changeYear(null)}>Về báo cáo hiện hành</button>}</div>

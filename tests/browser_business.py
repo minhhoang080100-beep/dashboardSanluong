@@ -205,6 +205,64 @@ def check_invoices(page, lookups, snapshot):
     expect(serial).to_have_value("")
 
 
+def check_archive(admin, staff, snapshot):
+    def prior_sales(year, last, first_month=1, **kw):
+        assert year == 2025
+        return [SimpleNamespace(
+            doc=m, copies=1, booked=date(year, m, 5), invoice_status=1,
+            subtotal=100, vat=8, gross=108, line=m, account="51131", category="002", amount=100, tax=8,
+            qty=Decimal("1.25"), service=900, service_name="Bốc xếp thử", uom="Tấn", invoice_number=f"TEST-{m}",
+            commodity=34, cargo_name="KALY", cargo_source=None, cargo_issue=None,
+        ) for m in range(first_month, last + 1)]
+
+    def select_prior(page):
+        page.get_by_role("button", name="Tải lại", exact=True).click()
+        page.locator('select[aria-label="Năm kinh doanh"]').select_option("2025")
+        expect(page.locator(".biz-archive")).to_contain_text("Bản lưu năm 2025")
+
+    section = admin.locator(".biz-archive")
+
+    def action(label, count):
+        section.get_by_role("button", name=label, exact=True).click()
+        submit = section.locator("button[type=submit]")
+        expect(submit).to_be_disabled()
+        section.locator("input").fill("Thử nghiệm " + label)
+        if count == 1:
+            for width in (1440, 390, 320):
+                admin.set_viewport_size({"width": width, "height": 960})
+                section.scroll_into_view_if_needed()
+                admin.evaluate("document.fonts.ready")
+                admin.wait_for_function("""width => {
+                    const el = document.querySelector('.biz-archive')
+                    return innerWidth === width && el && el.scrollWidth <= el.clientWidth + 1
+                        && document.documentElement.scrollWidth <= innerWidth
+                }""", arg=width)
+                assert section.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth")
+                snapshot(admin, f"mo-lai-nam-{width}")
+            admin.set_viewport_size({"width": 1440, "height": 960})
+        submit.click()
+        expect(section.locator("details p")).to_have_count(count)
+
+    with patch.dict(os.environ, DASHBOARD_BRAVO_REFRESH_MINUTES="30"), \
+            patch.object(business_api, "refresh_if_due", lambda current: (current, "current")), \
+            patch.object(business_refresh, "read_sales", prior_sales):
+        select_prior(admin)
+        action("Mở lại năm", 1)
+        expect(section).to_contain_text("Đang mở")
+        action("Cập nhật hóa đơn", 2)
+        select_prior(staff)
+        expect(staff.locator(".biz-archive button")).to_have_count(0)
+        staff.get_by_role("button", name="Bổ sung quy cách", exact=True).click()
+        panel = staff.locator(".biz-specs")
+        panel.get_by_role("button", name="Xem dòng hóa đơn").click()
+        expect(panel.locator("article")).to_have_count(1)
+        action("Chốt năm", 3)
+        expect(section).to_contain_text("Đã chốt")
+        staff.get_by_role("button", name="Tải lại", exact=True).click()
+        expect(staff.locator(".biz-archive")).to_contain_text("Đã chốt")
+        expect(staff.locator(".spec-entry")).to_have_count(0)
+
+
 def test_views(client, first, second, viewer, channel, output, invoices=False):
     report = dashboard_report(load_report())
     net = sum(m["posted"]["net"] for m in report["months"])
@@ -397,6 +455,7 @@ def test_views(client, first, second, viewer, channel, output, invoices=False):
                 expect(panel.locator(".spec-success")).to_contain_text("Đang chờ xác nhận")
                 panel.get_by_role("button", name="Về bảng mặt hàng").click()
                 expect(confirm).to_contain_text("1 dòng chưa xác định")
+            check_archive(page, staff, snapshot)
             browser.close()
             assert not errors, errors
             assert not unexpected, unexpected

@@ -60,6 +60,15 @@ def _advance(db, row, now, hours):
     if row['status'] not in ACTIVE:
         return
     value = json.loads(row['assessment'])
+    if value['kind'] == 'data':
+        # Data checks have a responsible unit but no production severity.
+        # Remind that unit once when its own corrective action is overdue.
+        if row['remedy_due'] and row['remedy_due'] < local_day(now).isoformat() and not row['escalation_reason']:
+            message = 'Đã qua hạn kiểm tra dữ liệu. Đề nghị đơn vị cập nhật phương án.'
+            db.execute("""UPDATE plan_alerts SET escalation_reason=?,version=version+1,
+                          notice=notice+1 WHERE id=?""", (message, row['id']))
+            event(db, row['id'], now, 'reminder', message, level=0, escalation=0)
+        return
     if value['kind'] != 'production':
         return
     rank = row['escalation']
@@ -104,6 +113,13 @@ def retire(db, row, now, message):
     event(db, row['id'], now, 'replaced', message)
 
 
+def _pause(row, assessment):
+    """Persist only the handling state while a source issue masks this checkpoint."""
+    return {**{k: assessment[k] for k in ('level', 'milestone_date', 'expected')},
+            **{k: row[k] for k in ('status', 'opened', 'escalation', 'escalation_reason',
+                                   'response_due', 'remedy_due')}}
+
+
 def record(db, key, plan_ids, as_of, value, now, hours):
     row = db.execute("""SELECT * FROM plan_alerts WHERE terminal=? AND period_type=?
                         AND period_key=? AND current=1""", key).fetchone()
@@ -116,6 +132,14 @@ def record(db, key, plan_ids, as_of, value, now, hours):
     old = json.loads(row['assessment']) if row else {}
     previous = row['status'] if row else 'idle'
     active = value['kind'] in ('data', 'production')
+    # The row already identifies plan version(s), period and terminal. Keep
+    # the response across repeated data failures, even if their cause changes.
+    paused = old.get('_paused')
+    if value['kind'] == 'data':
+        if previous in ACTIVE and old.get('kind') == 'production':
+            paused = _pause(row, old)
+        if paused:
+            value = {**value, '_paused': paused}
     level = value['level']
     changed_kind = value['kind'] != old.get('kind')
     changed_level = level != old.get('level')
@@ -125,7 +149,15 @@ def record(db, key, plan_ids, as_of, value, now, hours):
     status, rank, opened, reason, due, remedy = previous, 0, None, None, None, None
     action = None
     if active:
-        if previous not in ACTIVE or changed_kind:
+        if (value['kind'] == 'production' and paused
+                and all(paused[k] == value[k] for k in ('level', 'milestone_date', 'expected'))):
+            # Deadlines are absolute. Only a verified reading can resume the
+            # original action and trigger any reminder already due.
+            status, rank = paused['status'], paused['escalation']
+            opened, reason = paused['opened'], paused['escalation_reason']
+            due, remedy = paused['response_due'], paused['remedy_due']
+            action, notify = 'resumed', 1
+        elif previous not in ACTIVE or changed_kind or (value['kind'] == 'data' and changed_reason):
             status, rank, opened = 'open', level, now
             due = now + hours * 3600 if level else None
             action, notify = ('opened' if previous not in ACTIVE else 'change'), 1
@@ -158,6 +190,10 @@ def record(db, key, plan_ids, as_of, value, now, hours):
         if level:
             pct = Decimal(str(value['percent'])).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
             message = f"Cấp {level} · Mốc {value['milestone_date']} · {pct}% · {message}"
+        if action == 'resumed':
+            message = 'Tiếp tục theo dõi cảnh báo trước khi gián đoạn. ' + message
+        elif value['kind'] == 'data' and paused and changed_kind:
+            message += ' Tạm dừng đánh giá tiến độ, giữ lại phản hồi trước đó.'
         event(db, alert_id, now, action, message, level=level, escalation=rank, as_of=as_of,
               expected=value['expected'], actual=value['actual'], gap=value['gap'])
 
@@ -203,15 +239,29 @@ def respond(store, user, action, payload):
         elif action == 'plan':
             if payload.due_date < local_day(now):
                 raise ControlError(422, 'ALERT_DATE', 'Hạn khắc phục không được trước ngày hôm nay.')
-            if payload.expected_tons is not None and json.loads(row['assessment'])['kind'] != 'production':
+            kind = json.loads(row['assessment'])['kind']
+            if payload.expected_tons is not None and kind != 'production':
                 raise ControlError(422, 'ALERT_TYPE', 'Chỉ nhập sản lượng bù cho cảnh báo sản xuất.')
             db.execute("""UPDATE plan_alerts SET status='planned',version=version+1,response_due=NULL,
                           remedy_due=?,escalation_reason=NULL WHERE id=?""", (payload.due_date.isoformat(), row['id']))
-            event(db, row['id'], now, action, 'Cập nhật phương án khắc phục.', actor,
+            message = ('Cập nhật phương án khắc phục tiến độ.' if kind == 'production'
+                       else 'Cập nhật phương án kiểm tra dữ liệu.')
+            event(db, row['id'], now, action, message, actor, kind=kind,
                   cause=payload.cause, remedy=payload.remedy, due_date=payload.due_date,
                   expected_tons=float(payload.expected_tons) if payload.expected_tons is not None else None)
         else:
             raise ValueError('Unexpected action')
+
+
+def _current_plan(db, alert_id, kind):
+    # The data check may have received a separate action during an outage.
+    # Resolve the matching one even if it fell outside the 50-event history.
+    for row in db.execute("""SELECT details FROM alert_events WHERE alert_id=? AND action='plan'
+                             ORDER BY id DESC""", (alert_id,)):
+        details = json.loads(row['details'])
+        if details.get('kind', kind) == kind:  # Pre-upgrade actions have no kind.
+            return details
+    return None
 
 
 def snapshot(store, user):
@@ -228,6 +278,11 @@ def snapshot(store, user):
         for row in rows:
             active = row['current'] and row['status'] in ACTIVE
             item = json.loads(row['assessment'])
+            paused = item.pop('_paused', None)
+            item['production_paused'] = bool(paused and active)
+            item['remedy_due'] = row['remedy_due'] if active else None
+            if active and row['status'] == 'planned':
+                item['current_plan'] = _current_plan(db, row['id'], item['kind'])
             history = [dict(action=e['action'], at=_iso(e['at']), by=e['by_name'], **json.loads(e['details']))
                        for e in db.execute("""SELECT * FROM alert_events WHERE alert_id=?
                                               ORDER BY id DESC LIMIT 50""", (row['id'],))]

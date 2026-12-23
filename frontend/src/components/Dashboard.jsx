@@ -66,6 +66,42 @@ function EmptyPanel({ message = 'Không có phát sinh trong kỳ đã chọn.' 
   return <div className="empty-panel"><BarChart3 size={27} aria-hidden="true" /><p>{message}</p></div>;
 }
 
+function UnclassifiedReceipts({ filters, count, onInspect }) {
+  const [trigger, setTrigger] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!trigger) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), dashboardRequestTimeout(filters));
+    let active = true;
+    // Fetch a distinct scoped snapshot on demand. Keep the dashboard filters
+    // and its totals unchanged while viewing or exporting pending receipts.
+    fetchDashboard({ ...filters, production_scope: 'unclassified' }, {
+      signal: controller.signal, baseUrl: API_BASE, refresh: true,
+    }).then((report) => {
+      if (!active) return;
+      if (!report.meta.report_id) throw new Error('Thiếu mã báo cáo. Vui lòng tải lại.');
+      onInspect({ report, trigger, label: 'Phiếu chưa xác định cầu', expectedCount: count });
+    }).catch(() => {
+      if (active) setError('Chưa tải được phiếu chưa xác định cầu. Vui lòng thử lại.');
+    }).finally(() => {
+      clearTimeout(timer);
+      if (active) setTrigger(null);
+    });
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
+  }, [trigger, filters, count, onInspect]);
+  return <div className="notice"><CircleAlert size={19} aria-hidden="true" />
+    <div><strong>{formatNumber(count, 0)} phiếu chưa xác định cầu ban đầu</strong>
+      <p>Những phiếu này đang chờ đối chiếu, chưa cộng vào Cảng Nghệ Tĩnh hoặc Cầu 5.</p>
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <button className="button" type="button" disabled={Boolean(trigger)} onClick={(event) => {
+      setError('');
+      setTrigger(event.currentTarget);
+    }}>{trigger ? 'Đang tải…' : 'Xem phiếu chưa xác định cầu'}</button>
+  </div>;
+}
+
 function Trend({ value, comparison }) {
   if (!isNumber(value)) return null;
   const label = comparison === 'previous_year' ? 'so với cùng kỳ năm trước' : 'so với kỳ trước';
@@ -538,7 +574,7 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
           partialLabel={home ? 'Số tấn tạm tính' : 'Tạm tính trên số tấn đã ghi nhận'} onInspect={data.meta.report_id ? (event) => inspect({}, 'Sản lượng thông qua', event) : null} />
         <Kpi title={compact ? 'Container' : 'Container qua tác nghiệp'} value={data.overview.total_teu} unit="TEU" trend={data.overview.trend_teu} comparison={comparisonMode(data.meta.filters)} status={data.overview.teu_status} icon={Boxes}
           partialLabel={unresolvedTeu > 0 ? `${formatNumber(unresolvedTeu)} bản ghi chưa tính được TEU` : 'Chỉ tính container đủ thông tin'}
-          onInspect={data.meta.report_id ? (event) => inspect({ cargo: 'Hàng container' }, 'Container qua tác nghiệp', event) : null} />
+          onInspect={data.meta.report_id ? (event) => inspect({ metric: 'teu' }, 'Container qua tác nghiệp', event) : null} />
         <Kpi title={compact ? 'Chuyến tàu' : 'Chuyến tàu có phát sinh'} value={data.overview.vessel_calls} unit="chuyến" trend={data.overview.trend_vessels} comparison={comparisonMode(data.meta.filters)} icon={Ship} digits={0} listLink="#voyages" />
   </>;
   const receipts = compact && data && <div className="kpi-card receipt-kpi">
@@ -613,7 +649,8 @@ function Dashboard({ user, activeView = 'reports', anchor = '#overview', onPlanB
     </nav>}
     {isReportView && reportControls}
     {isReportView && data && <>
-      {data.meta.status === 'empty' && <div className="notice empty-notice" role="status"><Info size={19} aria-hidden="true" /><div><strong>Không có phát sinh trong kỳ đã chọn</strong><p>Hệ thống đã truy vấn thành công. Hãy chọn kỳ khác để xem dữ liệu sản xuất.</p></div></div>}
+      {data.meta.unclassified_rows > 0 && <UnclassifiedReceipts key={data.meta.report_id} filters={filters} count={data.meta.unclassified_rows} onInspect={setInspection} />}
+      {data.meta.status === 'empty' && !data.meta.unclassified_rows && <div className="notice empty-notice" role="status"><Info size={19} aria-hidden="true" /><div><strong>Không có phát sinh trong kỳ đã chọn</strong><p>Hệ thống đã truy vấn thành công. Hãy chọn kỳ khác để xem dữ liệu sản xuất.</p></div></div>}
     </>}
     {home && <ExecutiveOverview user={user} data={data} filters={filters} today={todayInVietnam(new Date(clock))} alertOverview={alertOverview}
       revision={reportRequest.revision} onBusiness={onBusiness} onReview={requestReview} metrics={metrics} receipts={receipts}

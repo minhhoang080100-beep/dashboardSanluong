@@ -151,7 +151,7 @@ def run(channel, output):
 
     with sync_playwright() as tool:
         browser = tool.chromium.launch(channel=channel, headless=True)
-        page, _, actions, unexpected = visit(browser, "operations", errors)
+        page, data, actions, unexpected = visit(browser, "operations", errors)
         bell = page.locator(".plan-alert-bell")
         expect(bell).to_have_text("1")
         overview = page.locator(".plan-alert-overview")
@@ -173,6 +173,27 @@ def run(channel, output):
         expect(dialog.locator(".pa-state")).to_have_text("Đã tiếp nhận")
         plan(dialog, production=True)
         expect(dialog.locator(".pa-history")).to_contain_text("200,5 tấn")
+        # Keep the panel open while polling observes an outage and recovery.
+        item = data['items'][0]
+        production = dict(item, current_plan=item['history'][0], remedy_due=deadline())
+        item.update(kind='data', production_paused=True, status='open', level=0, escalation=0,
+                    reason='Chưa kết nối được.', version=4, escalation_reason=None)
+        dialog.locator('.pa-reload').click()
+        expect(dialog.locator('.pa-detail')).to_contain_text('Đang giữ phản hồi')
+        expect(dialog.locator('[name=cause]')).to_have_value('')
+        dialog.locator('[name=cause]').fill('Mất mạng')
+        item.update(reason='Chưa đủ phiếu cân.', version=5)
+        dialog.locator('.pa-reload').click()
+        expect(dialog.locator('.pa-detail')).to_contain_text('Chưa đủ phiếu cân.')
+        expect(dialog.locator('[name=cause]')).to_have_value('')
+        item.update(production, production_paused=False, version=6)
+        item['history'].insert(0, dict(action='plan', kind='data', at=STAMP, cause='Lỗi nguồn',
+                                      remedy='Kiểm tra kết nối', message='Phương án dữ liệu.'))
+        dialog.locator('.pa-reload').click()
+        expect(dialog.locator('.pa-detail')).to_contain_text('Hạn khắc phục')
+        expect(dialog.locator('[name=cause]')).to_have_value('Tàu chậm')
+        expect(dialog.locator('[name=remedy]')).to_have_value('Bổ sung ca')
+        expect(dialog.locator('[name=expected_tons]')).to_have_value('200.5')
         assert actions == ["read", "acknowledge", "plan"]
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)

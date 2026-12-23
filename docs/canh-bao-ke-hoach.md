@@ -34,6 +34,14 @@ Ví dụ minh họa, kế hoạch tháng 280.000 tấn, mốc ngày 20 là 180.0
 - Mặc định sau 24 giờ chưa tiếp nhận cấp 1, đơn vị được nhắc lại. Nếu vẫn chưa phản hồi sau một hạn tiếp theo hoặc chậm hai mốc liên tiếp, hệ thống báo Kinh doanh. Từ cấp thông báo 2, nếu chưa có phương án khi đến hạn thì báo Ban lãnh đạo. Cấp 3 thông báo ngay. Quá hạn khắc phục sẽ nhắc và tăng cấp nhận thêm một bậc nếu còn bậc cao hơn. Tăng cấp nhận giữ nguyên mức chậm đo được.
 - Khi đạt mốc trong lần đánh giá tiếp theo, hệ thống tự đóng cảnh báo. Xem **Đã đóng** và **Lịch sử xử lý** để phân biệt đạt mốc với đổi phiên bản hoặc kết thúc theo dõi. Màn hình lấy tối đa 100 mục và 50 sự kiện mới nhất mỗi mục.
 
+## Khi dữ liệu bị gián đoạn
+
+Nếu SmartTOS chưa phản hồi, còn phiếu âm về khối lượng hoặc chưa xác định được cầu của chuyến có thể ảnh hưởng đến tấn thông qua, chuông yêu cầu **Kiểm tra dữ liệu**. Đơn vị đối chiếu chứng từ trước khi kết luận về tiến độ. Các phiếu chưa xác định cầu vẫn được giữ ngoài tổng của từng phạm vi.
+
+- Trong lúc kiểm tra dữ liệu, hệ thống giữ phản hồi đã lưu của cảnh báo sản lượng và tạm ngừng nâng cấp thông báo về tiến độ. Phương án xử lý dữ liệu được ghi riêng.
+- Khi đánh giá được lại cùng phiên bản kế hoạch, mốc, chỉ tiêu và cấp độ, hệ thống tiếp tục theo dõi phương án sản lượng với hạn ban đầu. Hạn đã qua sẽ được kiểm tra ngay. Khi căn cứ thay đổi trong lúc gián đoạn, hệ thống đánh giá lại và lưu phản hồi cũ trong lịch sử.
+- Nếu nguyên nhân cần kiểm tra dữ liệu thay đổi, đơn vị nhận thông báo mới và cần đánh giá nguyên nhân đó. Quá hạn khắc phục dữ liệu, đơn vị nhận một lời nhắc. Việc này không phát sinh cảnh báo chậm sản lượng cấp cao hơn.
+
 ## Vận hành
 
 Backend có `DASHBOARD_STATE_PATH` chạy kiểm tra nền khi dịch vụ hoạt động. Cứ 5 phút hệ thống kiểm tra lịch và các hạn. Theo mặc định dữ liệu được đọc lại mỗi giờ, khi đổi ngày, khi thay kế hoạch duyệt hoặc khi đổi cấu hình. Kỳ vừa kết thúc còn được kiểm tra trong 7 ngày dựa trên ngày dữ liệu. Trình duyệt đang đăng nhập cũng kiểm tra lịch khi tải danh sách. Mỗi đợt chỉ một tiến trình được quyền ghi kết quả cho cùng kho dữ liệu. Nếu phiên bản thay đổi trong lúc đọc, kết quả cũ bị loại.

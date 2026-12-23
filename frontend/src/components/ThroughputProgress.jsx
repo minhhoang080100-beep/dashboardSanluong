@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, RefreshCw, Target } from 'lucide-react';
 import { apiRequest } from '../api-client.js';
 import { formatDate, formatNumber, TERMINALS, todayInVietnam } from '../dashboard-data.js';
+import { formatPlanRate } from '../plan-rate.js';
 import { canCreatePlan } from '../plan-permissions.js';
 import { allowedTerminals } from '../filter-preferences.js';
 import { PROGRESS_BANDS, completionView, planProvenance, progressPeriodLabel, progressPeriodOptions, selectProgressItem, validateThroughputProgress } from '../throughput-progress.js';
@@ -42,7 +43,7 @@ export default function ThroughputProgress({ report, user, apiBase, preferredPer
     ? (progress.provisional ? 'Vượt (tạm tính)' : 'Vượt kế hoạch')
     : (progress.provisional ? 'Còn lại (tạm tính)' : 'Còn lại');
   const manageLink = canCreatePlan(user) && report?.meta?.filters.production_scope === 'nghe_tinh';
-  const percentage = progress.percent === null ? '—' : `${formatNumber(Math.floor((progress.percent + 1e-9) * 10) / 10, 1)}%`;
+  const percentage = formatPlanRate(progress.percent);
   if (condensed) return <section className="exec-progress" aria-label="Tiến độ kế hoạch sản lượng">
     <div><Target size={17} aria-hidden="true" /><strong>Tiến độ kế hoạch</strong>
       {item && <span>{progressPeriodLabel(item)}{provenance.isTest ? ' · Kế hoạch thử' : ''}</span>}
@@ -116,7 +117,7 @@ export default function ThroughputProgress({ report, user, apiBase, preferredPer
           </> : <p>{item.pace.reason}</p>}
         </div>}
         {provenance.references.length > 0 && <div className="throughput-progress-provenance"><span>Căn cứ: {provenance.references.join('; ')}</span>{provenance.isTest && <><span className="throughput-progress-test" title="Nhận diện theo mã tham chiếu bắt đầu bằng TEST.">Kế hoạch thử</span><p>Dữ liệu kế hoạch dùng để kiểm thử, không phải chỉ tiêu chính thức.</p></>}</div>}
-        {progress.provisional && <p className="throughput-progress-provisional">Số liệu nguồn chưa đầy đủ; tỷ lệ này chưa dùng để xác nhận đạt kế hoạch.</p>}
+        {progress.provisional && <p className="throughput-progress-provisional">Số liệu còn cần đối chiếu. Chưa dùng tỷ lệ này để xác nhận đạt kế hoạch.</p>}
         </>}
       </>}
   </section>;

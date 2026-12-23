@@ -34,7 +34,12 @@ def operation_fixture(report, selection):
                        ("customer_terminal", "terminal_id"), ("voyage_id", "voyage_id")):
         if selection.get(key) not in (None, "all"):
             rows = [row for row in rows if row[field] == selection[key]]
+    if selection.get("metric") == "teu":
+        uncertain = {**rows[1], "cargo_name": "Khác", "operation_code": "TEST-UNKNOWN-SIZE",
+                     "teu": None, "teu_status": "unavailable", "review_issues": ["unknown_size"]}
+        rows = [uncertain, *[row for row in rows if row["teu"]]]
     summary = {"tonnage": round(sum(row["tonnage"] or 0 for row in rows), 3),
+               "teu_status": "partial" if selection.get("metric") == "teu" else "ready",
                "teu": sum(row["teu"] or 0 for row in rows), "record_count": len(rows)}
     groups = {"all": rows, "with_values": [row for row in rows if row["quantity"] != 0 or row["weight"] not in (None, 0)],
               "missing_weight": [row for row in rows if row["weight"] is None]}
@@ -69,7 +74,10 @@ def main():
             filters = {key: query[key] for key in ("start_date", "end_date", "terminal", "production_scope")}
             data = report_fixture(filters)
             identifier = f"synthetic-report-{len(state['reports']) + 1}"
-            state["current_id"] = identifier
+            if filters["production_scope"] != "unclassified":
+                data["meta"]["unclassified_rows"] = 56
+                data["overview"]["teu_status"] = "partial"
+                state["current_id"] = identifier
             data["meta"].update(report_id=identifier, source_read_at=data["meta"]["generated_at"])
             names = {"Cửa Lò": "cua_lo", "Bến Thủy": "ben_thuy"}
             for row in data["terminals"]:
@@ -158,6 +166,26 @@ def main():
         page.keyboard.press("Escape")
         expect(inspector).not_to_be_visible()
         checks.append("KPI drills retain report ID, totals and compound rows; filtering resets pagination")
+
+        page.get_by_role("button", name="Xem chi tiết Container qua tác nghiệp", exact=True).click()
+        expect(inspector).to_contain_text("TEST-UNKNOWN-SIZE")
+        expect(inspector).to_contain_text("Chưa rõ kích cỡ")
+        expect(inspector.locator(".voyage-summary")).to_contain_text("Tạm tính")
+        assert state["requests"][-1]["query"]["metric"] == "teu"
+        assert "cargo" not in state["requests"][-1]["query"]
+        page.keyboard.press("Escape")
+        checks.append("TEU drill-down retains uncertain sizes and marks provisional figures")
+
+        assert not any(r["query"].get("production_scope") == "unclassified" for r in state["requests"])
+        page.get_by_role("button", name="Xem phiếu chưa xác định cầu", exact=True).click()
+        expect(inspector).to_contain_text("Khối lượng chờ phân loại")
+        expect(inspector.locator(".operations-table tbody tr")).to_have_count(25)
+        pending_request = state["requests"][-1]
+        assert pending_request["query"]["production_scope"] == "unclassified"
+        assert pending_request["path"] != f"/reports/{initial_id}/operations"
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("tab", name="Cảng Nghệ Tĩnh", exact=True)).to_have_attribute("aria-selected", "true")
+        checks.append("Pending berth drill-down uses a new scoped snapshot without replacing the main report")
 
         expect(page.locator(".history-chart .recharts-bar-rectangle").first).to_be_visible()
         page.locator(".history-chart .recharts-bar-rectangle").first.click()

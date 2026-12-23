@@ -50,6 +50,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y unixodbc
       - run: python -m pip install -r backend/requirements-dev.txt
       - run: python -m playwright install --with-deps chrome
+      - name: Check plan alerts and Bravo year controls in the production build
+        run: |
+          python -B tests/browser_plan_alerts.py --channel chrome
+          python -B tests/browser_business.py --channel chrome --invoices
       - name: Browser checks with synthetic data only
         shell: bash
         run: |

@@ -146,3 +146,84 @@ def test_export_uses_online_backup_and_no_production_db_write():
     assert 'create_backup(source, backup)' in EXPORT_SCRIPT
     assert 'TemporaryDirectory' in EXPORT_SCRIPT
     assert 'ControlStore' not in EXPORT_SCRIPT
+
+
+def test_sleeping_service_exit_zero_retries_without_logging_account(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from backend import backup_job as job
+    commands, wakes = [], []
+    responses = iter(['{"status":"ready","account":"sensitive"}', 'DASHBOARD_BACKUP_JSON={}'])
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout=next(responses))
+    monkeypatch.setattr(job.subprocess, 'run', run)
+    monkeypatch.setattr(job.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(job, '_wake', lambda c: wakes.append(True))
+    actual = job._remote(dict(npx_path='cli', project='p', service='s', environment='e'), EXPORT_SCRIPT)
+    assert len(wakes) == len(commands) == 2
+    assert actual == 'DASHBOARD_BACKUP_JSON={}'
+    assert 'sensitive' not in str(capsys.readouterr())
+
+
+def test_wake_uses_fixed_health_endpoint_only(monkeypatch):
+    from backend import backup_job as job
+    from io import BytesIO
+    calls = []
+    class Opener:
+        def open(self, url, timeout):
+            calls.append(url)
+            stream = BytesIO(b'{"status":"ok"}')
+            stream.status = 200
+            return stream
+    monkeypatch.setattr(job, 'build_opener', lambda *_: Opener())
+    job._wake(dict(dashboard_host='example.up.railway.app'))
+    for host in ('localhost', 'example.up.railway.app/other', 'user@example.up.railway.app'):
+        with pytest.raises(ValueError):
+            job._wake(dict(dashboard_host=host))
+    assert calls == ['https://example.up.railway.app/api/health/live']
+
+
+def test_verified_business_files_retained_as_pairs(tmp_path, transport):
+    from io import BytesIO
+    from zipfile import ZipFile
+    remote, payload, _ = transport
+    settings = dict(config(tmp_path), include_business=True)
+    directory = Path(settings['destination'])
+    def archive(name):
+        data = BytesIO()
+        with ZipFile(data, 'w') as z:
+            z.writestr(name, json.dumps({'year': 2026, 'months': []}))
+        payload.update(reports=base64.b64encode(data.getvalue()).decode(),
+                       reports_sha256=hashlib.sha256(data.getvalue()).hexdigest())
+    archive('../business-report.json')
+    with pytest.raises(ValueError):
+        run_backup(settings, remote=remote)
+    assert not list(directory.glob('*.zip')) and not list(directory.glob('*.sqlite3'))
+    archive('business-report.json')
+    for _ in range(3):
+        assert run_backup(settings, remote=remote)['business_files'] == 1
+    copies = list(directory.glob('*.sqlite3'))
+    assert len(copies) == 2
+    assert {p.with_suffix('.bravo.zip') for p in copies} == set(directory.glob('*.zip'))
+    payload['reports_sha256'] = 'bad'
+    with pytest.raises(ValueError):
+        run_backup(settings, remote=remote)
+    assert len(list(directory.glob('*.zip'))) == 2
+    assert 'Bravo' in backup_health(directory / 'control.sqlite3')['message']
+
+
+def test_backup_keeps_full_and_reopened_year_snapshots(tmp_path, transport):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from backend.business_data import report_digest
+    remote, payload, _ = transport
+    year = {'year': 2025, 'months': []}
+    key = report_digest(year)
+    block = BytesIO()
+    with ZipFile(block, 'w') as archive:
+        archive.writestr('business-report.json', json.dumps(dict(year, year=2026)))
+        for suffix in ('full', 'revision'):
+            archive.writestr(f'business-report.2025.{key}.{suffix}.json', json.dumps(year))
+    payload.update(reports=base64.b64encode(block.getvalue()).decode(),
+                   reports_sha256=hashlib.sha256(block.getvalue()).hexdigest())
+    assert run_backup(config(tmp_path), remote=remote)['business_files'] == 3

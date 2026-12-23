@@ -209,12 +209,27 @@ def plan_progress_rows(plans, actuals):
                 'approved_by': plan.get('approved_by') if plan else None, 'approved_at': plan.get('approved_at') if plan else None,
                 'actual': actual, 'actual_status': status,
                 'remaining': max(0, round(target - actual, 3)) if target is not None and complete else None,
-                'completion_percent': round(actual / target * 100, 1) if target and complete else None,
+                # Keep the original ratio in the snapshot. Rounding here used
+                # to mark a shortfall of 100 t on 300,000 t as 100% complete.
+                'completion_percent': float(Decimal(str(actual)) * 100 / Decimal(str(plan['amount'])))
+                                      if target and complete else None,
                 'status': 'missing_plan' if plan is None else 'incomplete_actual' if not complete else 'zero_target' if target == 0 else 'ready'})
     return result
 
 
-def throughput_progress_item(period, plans, actual, actual_status, target_source, *, complete_target=True):
+def tonnage_hold(meta):
+    """Quantities can be measured correctly but still be under review for planning."""
+    if meta.get('unclassified_tonnage_rows'):
+        return 'Xác minh cầu ban đầu của các chuyến còn sản lượng chưa phân được phạm vi.'
+    # Legacy reports merged negative quantity and tonnage. On a current
+    # report a quantity adjustment alone does not invalidate a valid mass.
+    issues = meta.get('review', {}).get('counts', {})
+    if meta.get('negative_tonnage_rows', issues.get('negative')):
+        return 'Xác minh các phiếu có khối lượng âm trước khi đánh giá tiến độ.'
+    return None
+
+
+def throughput_progress_item(period, plans, actual, actual_status, target_source, *, complete_target=True, hold=None):
     """One period, one target. Partial source values never become confirmed progress."""
     target = sum((Decimal(row['amount_decimal']) for row in plans), Decimal(0)) if complete_target else None
     actual_value = Decimal(str(actual)) if actual is not None else None
@@ -222,13 +237,13 @@ def throughput_progress_item(period, plans, actual, actual_status, target_source
         actual_value = None
     status = ('missing_plan' if target is None else 'unavailable' if actual_value is None or actual_status not in {'ready', 'empty', 'partial'}
               else 'negative_actual' if actual_value < 0 else 'zero_target' if target == 0
-              else 'partial' if actual_status == 'partial' else 'ready')
+              else 'partial' if actual_status == 'partial' or hold else 'ready')
     percentage = float(actual_value / target * 100) if status in {'ready', 'partial'} else None
     band = None if percentage is None else ('red' if percentage < 20 else 'orange' if percentage < 40 else
            'yellow' if percentage < 60 else 'light_green' if percentage < 80 else 'dark_green')
     reasons = {'missing_plan': 'Chưa đủ kế hoạch đã duyệt của cả hai cảng cho cùng kỳ.',
                'unavailable': 'Chưa có sản lượng đủ điều kiện tính tỷ lệ.', 'negative_actual': 'Sản lượng âm cần được đối soát trước khi tính tỷ lệ.',
-               'zero_target': 'Chỉ tiêu bằng 0; không tính tỷ lệ hoàn thành.', 'partial': 'Tạm tính — số liệu chưa đầy đủ.'}
+               'zero_target': 'Chỉ tiêu bằng 0; không tính tỷ lệ hoàn thành.', 'partial': hold or 'Tạm tính — số liệu chưa đầy đủ.'}
     return {'key': f"{period['period_type']}:{period['period_key']}", 'period_type': period['period_type'],
             'period_key': period['period_key'], 'start_date': period['period_start'], 'end_date': period['period_end'],
             'target': float(target) if target is not None else None, 'actual': float(actual_value) if actual_value is not None else None,
@@ -236,7 +251,7 @@ def throughput_progress_item(period, plans, actual, actual_status, target_source
             'completion_percent': percentage if status == 'ready' else None,
             'provisional_completion_percent': percentage if status == 'partial' else None,
             'remaining': float(max(Decimal(0), target - actual_value)) if status == 'ready' else None,
-            'band': band, 'achieved': status == 'ready' and percentage >= 100, 'provisional': status == 'partial',
+            'band': band, 'achieved': status == 'ready' and actual_value >= target, 'provisional': status == 'partial',
             'target_source': target_source, 'plans': plans}
 
 
@@ -246,6 +261,9 @@ def milestone_pace(report, period, plans, *, complete_target=True):
               'actual': None, 'difference': None, 'completion_percent': None}
     if not complete_target:
         return {**result, 'reason': 'Chưa đủ kế hoạch đã duyệt của các xí nghiệp.'}
+    hold = tonnage_hold(report.get('meta', {}))
+    if hold:
+        return {**result, 'reason': hold}
     dates = None
     by_plan = []
     report_end = report.get('meta', {}).get('filters', {}).get('end_date', '')
@@ -418,6 +436,19 @@ class ControlStore:
                     BEGIN SELECT RAISE(ABORT, 'Keep goods specification history'); END;
                 CREATE TRIGGER IF NOT EXISTS business_specs_no_delete BEFORE DELETE ON business_goods_specs
                     BEGIN SELECT RAISE(ABORT, 'Keep goods specification history'); END;
+                CREATE TABLE IF NOT EXISTS business_year_events (
+                    id INTEGER PRIMARY KEY, year INTEGER NOT NULL,
+                    action TEXT NOT NULL CHECK(action IN ('reopen','refresh','close')),
+                    reason TEXT NOT NULL CHECK(trim(reason)<>''),
+                    actor_id INTEGER NOT NULL REFERENCES users(id), actor_name TEXT NOT NULL, created_at REAL NOT NULL,
+                    source_id TEXT NOT NULL, report_id TEXT NOT NULL, file_key TEXT NOT NULL,
+                    spec_revision TEXT NOT NULL, docs INTEGER NOT NULL, lines INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS business_year_history ON business_year_events(year,id);
+                CREATE TRIGGER IF NOT EXISTS business_year_no_update BEFORE UPDATE ON business_year_events
+                    BEGIN SELECT RAISE(ABORT, 'Keep business year history'); END;
+                CREATE TRIGGER IF NOT EXISTS business_year_no_delete BEFORE DELETE ON business_year_events
+                    BEGIN SELECT RAISE(ABORT, 'Keep business year history'); END;
                 CREATE TABLE IF NOT EXISTS business_adjustments (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL,
                     month INTEGER NOT NULL CHECK(month BETWEEN 1 AND 12), category TEXT NOT NULL,
@@ -1199,7 +1230,8 @@ class ControlStore:
                 'reason': None if complete else 'Chưa đủ kế hoạch đã duyệt của cả hai cảng cho cùng kỳ.'})
             if period['period_start'] == start and end <= period['period_end']:
                 item = throughput_progress_item(period, plans, overview.get('total_tonnage'),
-                                                overview.get('tonnage_status', 'unavailable'), source, complete_target=complete)
+                                                overview.get('tonnage_status', 'unavailable'), source,
+                                                complete_target=complete, hold=tonnage_hold(report['meta']))
                 item['pace'] = milestone_pace(report, period, plans, complete_target=complete)
                 result['items'].append(item)
         if not result['items']:

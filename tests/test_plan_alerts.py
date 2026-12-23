@@ -239,6 +239,22 @@ def test_scoped_smarttos_pipeline_does_not_replace_user_snapshot(demo):
     assert service.get_report_snapshot(snapshot['meta']['report_id'])
 
 
+@pytest.mark.parametrize('receipt,reason', [
+    (dict(voyage=None, weight="30"), "cầu ban đầu"),
+    (dict(weight="-25"), "khối lượng âm"),
+])
+def test_review_conditions_override_production_alerts_in_real_report_pipeline(demo, receipt, reason):
+    from test_reporting import StubRepository, fact
+    from backend.reporting import ReportingService
+    d = demo
+    d.approve()
+    repo = StubRepository([fact(1, day=9, weight="80"), fact(2, day=9, **receipt)])
+    monitor.run(d.store, ReportingService(repo=repo), monitor.reserve(d.store))
+    item = d.item()
+    assert item['kind']=='data' and reason in item['reason']
+    assert item['level']==item['escalation']==0 and not d.item('ld')['unread']
+
+
 def test_consecutive_yellow_misses_reach_business_without_promoting_severity(demo):
     d = demo
     d.approve(marks=((5,50),(10,100)))
@@ -316,3 +332,126 @@ def test_connect_timeout_is_not_a_zero_or_a_production_event(demo, monkeypatch):
     d.now += timedelta(days=3)
     d.request()
     assert d.item()['escalation']==0 and len(d.item()['history'])==1
+
+
+def test_source_outage_preserves_production_action_separate_from_data_response(demo):
+    d = demo
+    d.approve('ben_thuy')
+    d.request()
+    def current():
+        return d.item('bt', 'ben_thuy')
+    d.request('bt', 'plan', **ref(current()), cause='Tàu muộn', remedy='Tăng ca', expected_tons=10,
+              due_date='2026-09-14')
+    before = current()
+    d.fail.add('ben_thuy')
+    d.request('admin', 'check')
+    outage = current()
+    assert outage['kind']=='data' and outage['production_paused'] and outage['level']==0
+    assert outage['status']=='open' and not outage['remedy_due'] and not outage['response_due']
+    assert '_paused' not in outage and not d.item('kd','ben_thuy')['unread']
+    d.request('bt','plan', **ref(outage), cause='Lỗi kết nối', remedy='Kiểm tra mạng', due_date='2026-09-12')
+    assert current()['current_plan']['remedy']=='Kiểm tra mạng'
+    d.now += timedelta(hours=2)
+    d.request()
+    assert current()['status']=='planned' and current()['production_paused']
+    d.fail.clear()
+    d.request('admin', 'check')
+    recovered = current()
+    assert not recovered['production_paused'] and recovered['history'][0]['action']=='resumed'
+    for name in ('id','level','status','remedy_due','response_due','current_plan','escalation'):
+        assert before[name]==recovered[name]
+    assert recovered['current_plan']['remedy']=='Tăng ca'
+    assert recovered['current_plan']['expected_tons']==10
+    assert recovered['history'][1]['remedy']=='Kiểm tra mạng'
+    assert recovered['remedy_due']=='2026-09-14'
+    d.request('bt', 'plan', status=409, **ref(outage), cause='Cũ', remedy='Cũ', due_date='2026-09-13')
+    d.request('admin', 'check')
+    assert current()==recovered
+
+
+@pytest.mark.parametrize('acknowledge', [False, True])
+def test_unchanged_checkpoint_recovers_escalation_and_absolute_response_deadline(demo, acknowledge):
+    d = demo
+    d.approve('ben_thuy')
+    d.request()
+    def current():
+        return d.item('bt', 'ben_thuy')
+    if acknowledge:
+        d.request('bt', 'acknowledge', **ref(current()))
+    before = current()
+    assert before['response_due'] is not None
+    d.fail.add('ben_thuy')
+    d.request('admin','check')
+    d.now += timedelta(hours=6)
+    d.fail.clear()
+    d.request('admin','check')
+    assert current()['response_due']==before['response_due']
+    assert current()['status']==before['status']
+    d.fail.add('ben_thuy')
+    d.request('admin','check')
+    d.now += timedelta(hours=19)
+    d.request()
+    assert current()['escalation']==0 and not d.item('ld','ben_thuy')['unread']
+    d.fail.clear()
+    d.request('admin','check')
+    assert current()['escalation']==3 and d.item('ld','ben_thuy')['unread']
+
+
+@pytest.mark.parametrize('change', ['new_marker', 'level', 'revision', 'achieved'])
+def test_interrupted_response_does_not_carry_over_to_new_basis(demo, change):
+    d = demo
+    d.approve()
+    d.request()
+    d.request('cl','plan',**ref(d.item()),cause='Tàu muộn',remedy='Tăng ca',due_date='2026-09-19')
+    d.partial.add('cua_lo')
+    d.request('admin','check')
+    interrupted = d.item()
+    assert interrupted['production_paused']
+    if change == 'new_marker':
+        d.now += timedelta(days=5)
+        # Keep the same level, but evaluate a different milestone.
+        d.amounts['cua_lo'] = 144
+    elif change == 'level':
+        d.amounts['cua_lo'] = 80
+    elif change == 'revision':
+        d.approve(reference='KH-9-2')
+    else:
+        d.amounts['cua_lo'] = 100
+    d.partial.clear()
+    d.request('admin','check')
+    item = d.item()
+    assert not item['production_paused'] and not item['remedy_due'] and not item.get('current_plan')
+    if change == 'achieved':
+        assert item['status']=='resolved' and item['kind']=='normal'
+    else:
+        assert item['status']=='open' and item['kind']=='production' and item['unread']
+        assert (item['id'] != interrupted['id']) == (change == 'revision')
+
+
+def test_new_data_cause_notifies_again_without_carrying_plan_or_losing_paused_action(demo):
+    d = demo
+    d.approve()
+    d.request()
+    d.request('cl','acknowledge', **ref(d.item()))
+    d.fail.add('cua_lo')
+    d.request('admin','check')
+    d.request('cl','plan',**ref(d.item()),cause='Mất mạng',remedy='Kiểm tra',due_date='2026-09-11')
+    d.request('cl','read',**ref(d.item()))
+    d.now += timedelta(days=1)
+    d.request()
+    reminder = d.item()
+    assert reminder['kind']=='data' and reminder['unread'] and reminder['escalation']==0
+    assert reminder['history'][0]['action']=='reminder'
+    d.request('cl','read',**ref(reminder))
+    d.request('admin','check')
+    assert not d.item()['unread']
+    d.fail.clear()
+    d.partial.add('cua_lo')
+    d.request('admin','check')
+    item = d.item()
+    assert item['reason']!=reminder['reason'] and item['unread'] and item['status']=='open'
+    assert item['level']==item['escalation']==0 and not item['remedy_due'] and not item.get('current_plan')
+    assert not d.item('kd')['unread'] and not d.item('ld')['unread']
+    d.partial.clear()
+    d.request('admin','check')
+    assert d.item()['status']=='acknowledged' and not d.item()['response_due']

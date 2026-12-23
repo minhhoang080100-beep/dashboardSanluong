@@ -331,6 +331,25 @@ def test_legacy_export_is_labelled_without_reclassifying_or_mutating_saved_repor
     book.close()
 
 
+def test_frozen_planning_ratio_uses_captured_weights_including_legacy_rounded_rows():
+    from copy import deepcopy
+    from backend.control_store import plan_progress_rows
+    plans = [dict(id=1, version=1, terminal='cua_lo', metric='tonnage', amount=300000)]
+    actuals = {'cua_lo': dict(tonnage=299900, tonnage_status='ready')}
+    row, incomplete = plan_progress_rows(plans, actuals)
+    assert row['completion_percent'] == pytest.approx(299900 / 300000 * 100)
+    assert row['completion_percent'] < 100 and row['remaining'] == 100
+    old = dict(row, completion_percent=100.0)
+    planning = dict(captured=True, eligible=True, rows=[row, old, incomplete])
+    unchanged = deepcopy(planning)
+    book = load_workbook(BytesIO(workbook_io.report_workbook(report([]), [], planning=planning)))
+    sheet = book['Kế hoạch đã chốt']
+    assert sheet['I2'].value == sheet['I3'].value == 99.96
+    assert sheet['I4'].value is None
+    assert planning == unchanged
+    book.close()
+
+
 def test_weekly_progress_export_preserves_full_target_week_and_partial_actual():
     snapshot = report([])
     snapshot['meta']['filters'].update(start_date='2026-09-14', end_date='2026-09-18')
